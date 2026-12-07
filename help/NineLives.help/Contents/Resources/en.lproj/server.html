@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' file:; img-src 'self' file:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Back up over SSH to a NAS, rented server or backup service.">
+<title>Back up to a server</title>
+<link rel="stylesheet" href="../shared/help.css">
+</head>
+<body>
+<nav><a href="index.html">Nine Lives Help</a></nav>
+<h1>Back up to a server</h1>
+<p>The server must offer SSH with SFTP.</p>
+<ol>
+<li>Open Nine Lives, click <b>Add Disk</b> in the toolbar, then click <b>Use a Server Instead</b>.</li>
+<li>Enter the server name, user name and folder. Under <b>Advanced</b>, you can change the port. Click <b>Continue</b>.</li>
+<li>If the server does not accept this Mac yet, add the key that is shown to the server. For a normal server, click <b>Copy Command</b> and run the command on the server, or paste the key on the SSH key page of your backup service. Then click <b>Try Again</b>.</li>
+<li><a href="passphrase.html">Save the recovery passphrase</a>, select the box to confirm, then click <b>Create Backup Folder</b>.</li>
+</ol>
+<p>If Nine Lives says the identity of the server changed, it does not connect. This can mean that the server was reinstalled, or that someone is intercepting the connection.</p>
+<p>Scheduled backups to a server wait on hotspots and in Low Data Mode. A scheduled backup that loses the connection is skipped and tried again later.</p>
+</body>
+</html>

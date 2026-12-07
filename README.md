@@ -30,6 +30,8 @@ Your backups are always encrypted before they leave your Mac. Nine Lives shows y
 - Backups stay readable with plain `restic`. A `HOW TO RESTORE.txt` is written next to them. On a Mac with Nine Lives, double-clicking it opens Restore for that disk.
 - Backups made with older versions (borg) are replaced automatically on the first backup. The recovery passphrase stays the same.
 
+The manual is built into the app: choose **Nine Lives Help** in the menu bar panel or the Help menu. Its source is in [help/](help/NineLives.help/Contents/Resources/en.lproj).
+
 ## Install
 
 1. Download the `.dmg` for your Mac from the [latest release](https://github.com/vloothuis/nine-lives/releases/latest). Pick `arm64` for Apple silicon (M1 and later) or `x86_64` for Intel.

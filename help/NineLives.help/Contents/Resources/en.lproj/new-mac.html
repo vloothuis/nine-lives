@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' file:; img-src 'self' file:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Open existing backups on another Mac.">
+<title>Restore on a new or reinstalled Mac</title>
+<link rel="stylesheet" href="../shared/help.css">
+</head>
+<body>
+<nav><a href="index.html">Nine Lives Help</a></nav>
+<h1>Restore on a new or reinstalled Mac</h1>
+<h2>The same Mac, reinstalled</h2>
+<p>For a backup disk, give the Mac the same computer name as before. Otherwise Nine Lives does not find the old backups.</p>
+<ol>
+<li>Install Nine Lives and open it.</li>
+<li>Plug in the backup disk and select it, or click <b>Use a Server Instead</b> and enter the same server and folder.</li>
+<li>If asked, enter your <a href="passphrase.html">recovery passphrase</a>, then click <b>Connect</b>.</li>
+<li><a href="restore.html">Restore your files</a>.</li>
+</ol>
+<h2>Another Mac</h2>
+<p><b>Do not add the old backup disk in Nine Lives on another Mac.</b> It does not find the old backups there. It starts a new, empty backup and replaces <code>HOW TO RESTORE.txt</code>. Restore with restic instead, as described below.</p>
+<p>Backups on a server do open on another Mac. Follow the steps above and enter the folder you used before.</p>
+<h2>Restore without Nine Lives</h2>
+<p>Backups are standard restic repositories. On a backup disk, the file <code>HOW TO RESTORE.txt</code> next to the backups explains the commands. Check that the folder path in the commands matches where the disk is now.</p>
+</body>
+</html>

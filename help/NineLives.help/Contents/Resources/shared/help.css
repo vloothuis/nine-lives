@@ -1,0 +1,10 @@
+:root { color-scheme: light dark; }
+body { font: -apple-system-body; max-width: 40em; margin: 0 auto; padding: 24px; line-height: 1.45; }
+h1 { font: -apple-system-title1; font-weight: 700; }
+h2 { font: -apple-system-headline; margin-top: 1.6em; }
+a { color: -apple-system-blue; text-decoration: none; }
+a:hover { text-decoration: underline; }
+li { margin: 0.4em 0; }
+nav { font: -apple-system-subheadline; }
+.topics { list-style: none; padding: 0; }
+.topics span { display: block; color: -apple-system-secondary-label; }
