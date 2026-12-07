@@ -27,8 +27,8 @@ access or permission.
 | --- | --- | --- |
 | A page loads remote content or runs a script | Tracking, or code in the help viewer | No scripts and no remote resources, and a restrictive Content Security Policy. A test checks links and the stylesheet. The book has no `HPDBookRemoteURL`. |
 | The book is changed after signing | Misleading instructions | It is copied before `codesign`, so `codesign --verify` detects changes. Opening help does not verify the signature. |
-| Wrong instructions about passphrases or restoring | The user loses access to backups | Each statement is checked against the source code. |
+| Wrong instructions about passphrases or restoring | The user loses access to backups | Statements are reviewed against the source code; no test enforces this. |
 | The help text shows a real passphrase, host or user name | Information disclosure | Only placeholders are used. |
 | macOS shows a cached book, or one from another copy of the app | Old instructions | The book's version is the app's version. Two builds on the same day share it; `hiutil -P` clears the cache during development. |
-| The Mac is lost, so the book is gone | The user cannot restore | `HOW TO RESTORE.txt` stays next to the backups on a disk. |
-| Pages go out of date or links break | The user is misled | A test checks that every local link resolves. Behaviour changes update the book. |
+| The Mac is lost, so the book is gone | The user cannot restore | `HOW TO RESTORE.txt` stays next to the backups on a disk. Residual risk: servers have no such file, and on a disk shared by several Macs it names only one Mac's folder. |
+| Pages go out of date or links break | The user is misled | A test checks that every local link resolves. Behaviour changes should update the book; this is not enforced. |
