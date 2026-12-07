@@ -68,6 +68,7 @@ struct MenuBarView: View {
                 menuButton("Restore Files…") { show(WindowID.restore) }
                 menuButton("Activity") { show(WindowID.activity) }
                 menuButton("Settings…") { NSApp.activate(); openSettings() }
+                menuButton("Nine Lives Help") { NSApp.activate(); NSApp.showHelp(nil) }
                 menuButton("About Nine Lives") { AboutPanel.show() }
                 menuButton("Quit Nine Lives") { NSApplication.shared.terminate(nil) }
             }

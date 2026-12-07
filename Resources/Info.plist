@@ -4,6 +4,8 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>NineLives</string>
+    <key>CFBundleHelpBookFolder</key><string>NineLives.help</string>
+    <key>CFBundleHelpBookName</key><string>org.ninelives.NineLives.help</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIdentifier</key><string>org.ninelives.NineLives</string>
     <key>CFBundleName</key><string>Nine Lives</string>

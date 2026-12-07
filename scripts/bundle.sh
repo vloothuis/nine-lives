@@ -24,6 +24,13 @@ cp "$BIN" "$APP/Contents/MacOS/NineLives"
 sed -e "s/__VERSION__/$VERSION/g" -e "s/__BUILD__/$BUILD/g" Resources/Info.plist > "$APP/Contents/Info.plist"
 [ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
+# Help book, with its search index. Copied before signing so the signature covers it.
+HELP="$APP/Contents/Resources/NineLives.help"
+cp -R help/NineLives.help "$HELP"
+sed -i '' "s/__VERSION__/$VERSION/g" "$HELP/Contents/Info.plist"
+LPROJ="$HELP/Contents/Resources/en.lproj"
+hiutil -I corespotlight -Cf "$LPROJ/NineLives.cshelpindex" -l en "$LPROJ"
+
 RESTIC="vendor/restic-$ARCH/restic"
 if [ -x "$RESTIC" ]; then
   cp "$RESTIC" "$APP/Contents/Resources/restic"
