@@ -5,6 +5,7 @@
 //!
 //! See docs/design/backup-engine.md for the design, the protocol and the threat model.
 
+mod cache;
 mod filter;
 mod gitignored;
 mod lock;
@@ -144,7 +145,7 @@ fn install_signal_handler() -> Result<()> {
     Ok(())
 }
 
-fn open(args: &Args, out: &Arc<Out>, state: &Arc<State>) -> Result<(Arc<Repo>, Arc<dyn Store>)> {
+fn open(args: &Args, out: &Arc<Out>, state: &Arc<State>) -> Result<(Arc<Repo>, Arc<dyn Store>, Arc<dyn rustic_core::WriteBackend>)> {
     let repo = args.repo.clone().context("--repo is required")?;
     let password = std::env::var("NL_ENGINE_PASSWORD").context("NL_ENGINE_PASSWORD is not set")?;
     let (be, store): (Arc<dyn rustic_core::WriteBackend>, Arc<dyn Store>) = match &args.ssh {
@@ -160,6 +161,7 @@ fn open(args: &Args, out: &Arc<Out>, state: &Arc<State>) -> Result<(Arc<Repo>, A
     if be.list(rustic_core::FileType::Config)?.is_empty() {
         return Err(RepoMissing(repo).into());
     }
+    let raw = be.clone();
     let guarded = Arc::new(Guarded { inner: be, state: state.clone() });
     let backends = RepositoryBackends::new(guarded, None);
     let mut opts = RepositoryOptions::default();
@@ -170,7 +172,19 @@ fn open(args: &Args, out: &Arc<Out>, state: &Arc<State>) -> Result<(Arc<Repo>, A
     let r = Repository::new_with_progress(&opts, &backends, Bars(out.clone()))?
         .open(&Credentials::password(password))?
         .to_indexed_ids()?;
-    Ok((Arc::new(r), store))
+    Ok((Arc::new(r), store, raw))
+}
+
+/// Removes cached packs that prune deleted. Runs while the lock is held, so prune cannot change the list.
+/// Failures only cost disk space, so they are reported on stderr and never stop the backup.
+fn trim_cache(repo_cache: &Path, be: &dyn rustic_core::WriteBackend) {
+    let packs = match be.list(rustic_core::FileType::Pack) {
+        Ok(l) => l.into_iter().map(|id| id.to_hex().to_string()).collect(),
+        Err(e) => return eprintln!("nl-engine: not trimming the cache: {e}"),
+    };
+    if let Err(e) = cache::trim(repo_cache, &packs) {
+        eprintln!("nl-engine: trimming the cache failed: {e}");
+    }
 }
 
 fn build_filter(args: &Args) -> Result<Filter> {
@@ -210,7 +224,7 @@ fn run(args: Args) -> Result<()> {
     let sources = walk::normalize_sources(&args.sources)?;
     let walker = Walker::new(filter, out.clone(), &sources)?;
     let state = Arc::new(State::default());
-    let (repo, store) = open(&args, &out, &state)?;
+    let (repo, store, raw) = open(&args, &out, &state)?;
 
     ACQUIRING.store(true, Ordering::SeqCst);
     let lock = Arc::new(Lock::acquire(store, Arc::new(RepoCodec(repo.clone())), state)?);
@@ -220,6 +234,9 @@ fn run(args: Args) -> Result<()> {
             release_and_exit(&lock);
         }
         *slot = Some(lock.clone());
+    }
+    if let Some(dir) = &args.cache_dir {
+        trim_cache(&dir.join(repo.config().id.to_hex().as_str()), raw.as_ref());
     }
     let result = (|| -> Result<(SnapshotFile, bool)> {
         if args.command == "backup" {

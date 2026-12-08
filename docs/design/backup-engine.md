@@ -163,6 +163,20 @@ engine writes restic-format lock files through the raw backend, so no new rustic
 - On exit, and on SIGINT or SIGTERM, the engine removes its lock. Swift sends the signal to the engine only,
   and stops ssh after the engine has exited or the grace period has passed.
 
+### Cache
+
+rustic keeps tree packs in `--cache-dir`, but it only removes packs that are gone from the repository
+during `check`. Nine Lives prunes with restic, which cleans only restic's own cache. So the engine trims
+its cache itself: after it holds its lock, it lists the repository's packs and deletes every cached pack
+that is not in the list. The lock keeps prune out while the engine runs, so the list stays valid.
+
+- Only regular files named with 64 hex characters, in `<cache-dir>/<repository ID>/data/<xx>/`, are
+  deleted. Links are never followed.
+- If listing fails, or returns no packs, nothing is deleted. Errors go to stderr and never fail the backup.
+- A wrongly deleted file costs one download. The cache never decides what goes into a snapshot.
+- The cache is scoped by repository ID. Two repositories with the same ID (a copied repository) would share
+  one cache folder, and each would drop the other's packs. That only costs downloads.
+
 ### rustic_core patch
 
 The patch is kept small and could be proposed upstream:
@@ -267,6 +281,8 @@ What must be protected:
 | A malicious file name breaks the JSON or the notes | Paths are JSON-escaped by `serde_json`. Swift treats every path as data |
 | Tampered repository on a server | As with restic: everything is encrypted and authenticated, and rustic checks each blob it reads. The repository ID check before each backup stays |
 | Tampered dependency or build | Cargo.lock with checksums, `cargo build --locked` in CI and release, and the patch in this repository. Release builds are signed with the hardened runtime |
+| Cache trimming deletes files outside the cache | Only 64-hex names in `<cache-dir>/<repository ID>/data/<xx>/`, regular files only, links not followed. The repository ID comes from the decrypted, authenticated config |
+| A server hides packs, so the engine drops cached packs | The cache only saves downloads. An empty list deletes nothing, and a dropped pack is read from the server again |
 | Resource exhaustion on a huge change list | The change list is deduplicated. Above 50,000 folders, Nine Lives does a sweep instead |
 | The engine has a serious bug in the field | A hidden setting falls back to `restic backup` for one release |
 
