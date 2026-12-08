@@ -24,7 +24,7 @@ import ResticKit
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         let engine = BackupEngine(
             restic: Restic(binary: resticBin, cacheDirectory: root.appendingPathComponent("cache")),
-            engine: Engine(binary: engineBin, cacheDirectory: root.appendingPathComponent("cache/nl-engine")),
+            engine: Engine(binary: engineBin, cacheDirectory: root.appendingPathComponent("cache")),
             secrets: MemorySecretStore(),
             catalogs: CatalogStore(directory: root.appendingPathComponent("catalogs")))
         return Setup(root: root, home: root.appendingPathComponent("home"), volume: fakeVolume(at: target, encrypted: false),

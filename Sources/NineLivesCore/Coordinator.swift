@@ -184,12 +184,13 @@ public final class BackupCoordinator {
 
     private func rebuildEngine() {
         try? FileManager.default.removeItem(at: store.legacyBorgDirectory)
+        try? FileManager.default.removeItem(at: store.legacyEngineCacheDirectory)
         guard let bin = ResticBinary.locate(override: state.settings.enginePathOverride) else {
             engine = nil
             return
         }
         let nl = EngineBinary.locate(restic: bin).map {
-            Engine(binary: $0, cacheDirectory: store.cacheDirectory.appendingPathComponent("nl-engine", isDirectory: true), ssh: sshKeys.options)
+            Engine(binary: $0, cacheDirectory: store.cacheDirectory, ssh: sshKeys.options)
         }
         engine = BackupEngine(
             restic: Restic(binary: bin, cacheDirectory: store.cacheDirectory, ssh: sshKeys.options),

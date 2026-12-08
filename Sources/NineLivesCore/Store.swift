@@ -46,6 +46,8 @@ public final class StateStore: @unchecked Sendable {
     public var cacheDirectory: URL { directory.appendingPathComponent("Restic", isDirectory: true) }
     /// Working files of the borg versions. Removed on start.
     public var legacyBorgDirectory: URL { directory.appendingPathComponent("Borg", isDirectory: true) }
+    /// The engine's own cache from before it shared restic's. Removed on start.
+    public var legacyEngineCacheDirectory: URL { cacheDirectory.appendingPathComponent("nl-engine", isDirectory: true) }
     public var sshDirectory: URL { directory.appendingPathComponent("SSH", isDirectory: true) }
     public var catalogDirectory: URL { directory.appendingPathComponent("Catalogs", isDirectory: true) }
     /// The folder tree of the last backup, used to judge skip patterns in backup notes.

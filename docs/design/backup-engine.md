@@ -165,9 +165,14 @@ engine writes restic-format lock files through the raw backend, so no new rustic
 
 ### Cache
 
-rustic keeps tree packs in `--cache-dir`, but it only removes packs that are gone from the repository
-during `check`. Nine Lives prunes with restic, which cleans only restic's own cache. So the engine trims
-its cache itself: after it holds its lock, it lists the repository's packs and deletes every cached pack
+The engine and restic share one cache folder. Both use the layout `<cache-dir>/<repository ID>/{data,index,snapshots}/<xx>/<id>`,
+cache the same files (index, snapshots, packs with trees) byte for byte, and write each file under a
+temporary name before renaming it, so neither sees a half-written file. Each skips the other's temporary
+names. Sharing halves the cache: before, both kept a copy of the same tree packs. The app deletes the old
+`nl-engine` cache folder on start.
+
+rustic only removes packs that are gone from the repository during `check`. So the engine trims the cache
+itself: after it holds its lock, it lists the repository's packs and deletes every cached pack
 that is not in the list. The lock keeps prune out while the engine runs, so the list stays valid.
 
 - Only regular files named with 64 hex characters, in `<cache-dir>/<repository ID>/data/<xx>/`, are
@@ -282,6 +287,7 @@ What must be protected:
 | Tampered repository on a server | As with restic: everything is encrypted and authenticated, and rustic checks each blob it reads. The repository ID check before each backup stays |
 | Tampered dependency or build | Cargo.lock with checksums, `cargo build --locked` in CI and release, and the patch in this repository. Release builds are signed with the hardened runtime |
 | Cache trimming deletes files outside the cache | Only 64-hex names in `<cache-dir>/<repository ID>/data/<xx>/`, regular files only, links not followed. The repository ID comes from the decrypted, authenticated config |
+| restic and the engine disturb each other's cache files | Both write a temporary file and rename it, and each only deletes 64-hex names, never the other's temporary files. Every blob read from the cache is authenticated, so a damaged file is an error, never wrong data, and deleting a cached file only costs a download |
 | A server hides packs, so the engine drops cached packs | The cache only saves downloads. An empty list deletes nothing, and a dropped pack is read from the server again |
 | Resource exhaustion on a huge change list | The change list is deduplicated. Above 50,000 folders, Nine Lives does a sweep instead |
 | The engine has a serious bug in the field | A hidden setting falls back to `restic backup` for one release |
