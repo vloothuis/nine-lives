@@ -50,16 +50,20 @@ struct SkipError: Error {}
     }
 
     @Test func samplerSpreadsOverStream() {
-        let sampler = FileSampler(capacity: 8)
-        for i in 0..<10_000 where sampler.shouldInspect() {
-            sampler.keep(SampledFile(path: "f\(i)", size: Int64(i)))
+        // Picks are random, so check the bounds that hold on every run, many times.
+        for _ in 0..<500 {
+            let sampler = FileSampler(capacity: 8)
+            for i in 0..<10_000 where sampler.shouldInspect() {
+                sampler.keep(SampledFile(path: "f\(i)", size: Int64(i)))
+            }
+            let picks = sampler.result.map(\.size)
+            #expect(picks.count >= 4 && picks.count <= 8)
+            #expect(picks == picks.sorted())
+            // The stride ends at 2048, so there is one pick per full block of 2048. The block from 8192 is
+            // cut off at 10,000 and may have no pick, so the last pick is at least in the block from 6144.
+            #expect(picks.first! < 2_048)
+            #expect(picks.last! >= 6_144)
         }
-        let picks = sampler.result.map(\.size)
-        #expect(picks.count >= 4 && picks.count <= 8)
-        #expect(picks == picks.sorted())
-        // Evenly spread: one pick in each eighth of the stream, give or take a block.
-        #expect(picks.first! < 2_500)
-        #expect(picks.last! > 7_500)
     }
 
     @Test func samplerRetriesWithinBlock() {
