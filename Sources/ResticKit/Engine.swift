@@ -87,12 +87,7 @@ public final class Engine: Sendable {
             a = ["splice", "--parent", parent]
             if let changesFile { a += ["--changed", changesFile.path] }
         }
-        if let remote = repo.remote {
-            a += ["--repo", remote.path]
-            if let ssh { a += ["--ssh-json", Self.json(ssh.sftpArguments(remote))] }
-        } else {
-            a += ["--repo", repo.url.path]
-        }
+        a += repoArguments(repo)
         if let cacheDirectory { a += ["--cache-dir", cacheDirectory.path] }
         a += ["--tag", options.tag]
         if let host = options.host { a += ["--host", host] }
@@ -103,6 +98,35 @@ public final class Engine: Sendable {
         for p in options.excludePatterns { a += ["--exclude", p] }
         for p in options.includePatterns { a += ["--exclude", "!" + p] }
         return a + ["--"] + options.sources
+    }
+
+    /// The repository location as engine arguments.
+    func repoArguments(_ repo: ResticRepo) -> [String] {
+        guard let remote = repo.remote else { return ["--repo", repo.url.path] }
+        var a = ["--repo", remote.path]
+        if let ssh { a += ["--ssh-json", Self.json(ssh.sftpArguments(remote))] }
+        return a
+    }
+
+    /// Disk space the repository uses: the sizes of its files added up. Reads only the file list, so it
+    /// takes seconds where `restic stats` opens every snapshot.
+    public func storedSize(repo: ResticRepo) async throws -> Int64 {
+        struct Out: Decodable { var type: String; var bytes: Int64? }
+        let size = LockedLines()
+        let stderr = LockedLines()
+        let result = try await ProcessRunner.run(
+            executable: binary,
+            arguments: ["size"] + repoArguments(repo),
+            environment: ["LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()],
+            onStdoutLine: { size.add($0) },
+            onStderrLine: { stderr.add($0) })
+        if result.exitCode == 130, Task.isCancelled { throw CancellationError() }
+        let out = size.all.split(separator: "\n").compactMap { try? JSONDecoder().decode(Out.self, from: Data($0.utf8)) }
+        guard result.exitCode == 0, let bytes = out.first(where: { $0.type == "size" })?.bytes else {
+            let lines = stderr.all.split(separator: "\n").map { $0.replacingOccurrences(of: "nl-engine: ", with: "") }
+            throw ResticError(exitCode: result.exitCode == 0 ? 1 : result.exitCode, messages: lines.isEmpty ? ["The backup engine could not measure the backups."] : lines)
+        }
+        return bytes
     }
 
     static func json(_ strings: [String]) -> String {

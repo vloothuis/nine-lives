@@ -2,6 +2,7 @@
 //!
 //! - `backup` walks the sources completely (a full sweep).
 //! - `splice` reads only changed folders and keeps the rest from the parent snapshot.
+//! - `size` adds up the sizes of the repository's files.
 //!
 //! See docs/design/backup-engine.md for the design, the protocol and the threat model.
 
@@ -69,8 +70,8 @@ struct Args {
 
 fn parse_args(raw: Vec<String>) -> Result<Args> {
     let mut it = raw.into_iter();
-    let mut a = Args { command: it.next().context("usage: nl-engine backup|splice ...")?, ..Args::default() };
-    if a.command != "backup" && a.command != "splice" {
+    let mut a = Args { command: it.next().context("usage: nl-engine backup|splice|size ...")?, ..Args::default() };
+    if !matches!(a.command.as_str(), "backup" | "splice" | "size") {
         bail!("unknown command {}", a.command);
     }
     while let Some(arg) = it.next() {
@@ -145,9 +146,9 @@ fn install_signal_handler() -> Result<()> {
     Ok(())
 }
 
-fn open(args: &Args, out: &Arc<Out>, state: &Arc<State>) -> Result<(Arc<Repo>, Arc<dyn Store>, Arc<dyn rustic_core::WriteBackend>)> {
+/// Connects to the repository's storage without opening the repository.
+fn connect(args: &Args) -> Result<(Arc<dyn rustic_core::WriteBackend>, Arc<dyn Store>)> {
     let repo = args.repo.clone().context("--repo is required")?;
-    let password = std::env::var("NL_ENGINE_PASSWORD").context("NL_ENGINE_PASSWORD is not set")?;
     let (be, store): (Arc<dyn rustic_core::WriteBackend>, Arc<dyn Store>) = match &args.ssh {
         Some(ssh) => sftp::connect(ssh, &repo)?,
         None => {
@@ -161,6 +162,12 @@ fn open(args: &Args, out: &Arc<Out>, state: &Arc<State>) -> Result<(Arc<Repo>, A
     if be.list(rustic_core::FileType::Config)?.is_empty() {
         return Err(RepoMissing(repo).into());
     }
+    Ok((be, store))
+}
+
+fn open(args: &Args, out: &Arc<Out>, state: &Arc<State>) -> Result<(Arc<Repo>, Arc<dyn Store>, Arc<dyn rustic_core::WriteBackend>)> {
+    let password = std::env::var("NL_ENGINE_PASSWORD").context("NL_ENGINE_PASSWORD is not set")?;
+    let (be, store) = connect(args)?;
     let raw = be.clone();
     let guarded = Arc::new(Guarded { inner: be, state: state.clone() });
     let backends = RepositoryBackends::new(guarded, None);
@@ -216,7 +223,23 @@ fn summary(out: &Out, repo: &Repo, kind: &str, snap: &SnapshotFile, hard_links_c
     Ok(())
 }
 
+/// Prints the total size of the repository's files. Reads only the file list, so it needs no password
+/// and no lock.
+fn size(args: &Args) -> Result<()> {
+    use rustic_core::FileType;
+    let (be, _) = connect(args)?;
+    let mut bytes: u64 = 0;
+    for t in [FileType::Config, FileType::Key, FileType::Snapshot, FileType::Index, FileType::Pack] {
+        bytes += be.list_with_size(t)?.iter().map(|&(_, n)| u64::from(n)).sum::<u64>();
+    }
+    Out::new(false).emit(&json!({"type": "size", "bytes": bytes}));
+    Ok(())
+}
+
 fn run(args: Args) -> Result<()> {
+    if args.command == "size" {
+        return size(&args);
+    }
     install_signal_handler()?;
     retry::raise_open_file_limit();
     let out = Out::new(args.command == "backup");
