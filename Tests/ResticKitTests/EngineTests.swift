@@ -28,6 +28,13 @@ import Testing
         #expect(!a.contains("p"), "the password is passed in the environment")
     }
 
+    @Test func sizeArgumentsOverSFTP() throws {
+        let remote = SFTPLocation(host: "nas", port: 2222, user: "me", path: "backups/mac")
+        let a = engine.repoArguments(ResticRepo(remote: remote, password: "p"))
+        #expect(Array(a.prefix(3)) == ["--repo", "backups/mac", "--ssh-json"])
+        #expect(engine.repoArguments(ResticRepo(url: URL(fileURLWithPath: "/V/repo"), password: "p")) == ["--repo", "/V/repo"])
+    }
+
     @Test func changesFile() {
         #expect(Engine.changesText([ChangedFolder(path: "/a b"), ChangedFolder(path: "/c", recursive: true)]) == "/a b\nR /c\n")
     }
@@ -81,6 +88,16 @@ import Testing
         #expect(quick.filesChanged == 1)
         #expect(quick.create.folders == nil)
         #expect(try await restic.listArchives(repo: repo).first?.id == quick.create.archiveID)
+        // The size is the files on disk, so it matches a walk over the repository folder.
+        let onDisk = FileManager.default.enumerator(at: repo.url, includingPropertiesForKeys: [.fileSizeKey])!
+            .compactMap { $0 as? URL }
+            .filter { !$0.path.contains("/locks/") }
+            .compactMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }
+            .reduce(0, +)
+        #expect(try await e.storedSize(repo: repo) == Int64(onDisk))
+        await #expect(throws: ResticError.self) {
+            _ = try await e.storedSize(repo: ResticRepo(url: dir.appendingPathComponent("missing"), password: "pw"))
+        }
         await #expect(throws: ResticError.self) {
             _ = try await Engine(binary: bin).backup(repo: ResticRepo(url: repo.url, password: "wrong"), options: opts,
                                                      run: .sweep(parent: nil, force: false)) { _ in }

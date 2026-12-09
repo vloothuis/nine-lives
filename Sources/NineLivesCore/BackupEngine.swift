@@ -65,6 +65,12 @@ public enum ExistingRepository: Equatable, Sendable {
     case unreadable(String)
 }
 
+/// Work after the snapshot is saved, shown in place of the file being read.
+public enum FinishingStep: Sendable, Equatable {
+    case cleaningUp
+    case measuring
+}
+
 public struct BackupRunResult: Sendable {
     public var create: CreateResult
     public var kind: BackupRecord.Kind
@@ -269,7 +275,7 @@ public final class BackupEngine: Sendable {
             id: volume.id, name: volume.name, mode: mode, diskEncrypted: volume.isEncrypted,
             repoFolder: folder, capacity: volume.totalCapacity)
         disk.repositoryID = id
-        disk.storedSize = try? await restic.storedSize(repo: repo)
+        disk.storedSize = await storedSize(repo: repo)
         disk.lastBackup = try? await restic.listArchives(repo: repo, tag: Self.tag).first?.date
         return disk
     }
@@ -321,7 +327,7 @@ public final class BackupEngine: Sendable {
         let repo = ResticRepo(remote: server.location, password: passphrase)
         var disk = KnownDisk(server: server)
         disk.repositoryID = try await restic.repositoryID(repo: repo)
-        disk.storedSize = try? await restic.storedSize(repo: repo)
+        disk.storedSize = await storedSize(repo: repo)
         disk.lastBackup = try? await restic.listArchives(repo: repo, tag: Self.tag).first?.date
         try secrets.setPassphrase(passphrase, for: disk.id)
         return disk
@@ -497,6 +503,7 @@ public final class BackupEngine: Sendable {
         on volume: VolumeInfo?,
         settings: BackupSettings,
         starting: @escaping @Sendable (BackupRecord.Kind) -> Void = { _ in },
+        finishing: @escaping @Sendable (FinishingStep) -> Void = { _ in },
         progress: @escaping @Sendable (CreateProgress) -> Void
     ) async throws -> BackupRunResult {
         if let volume {
@@ -530,6 +537,7 @@ public final class BackupEngine: Sendable {
         let created = made.create
 
         var warnings: [String] = []
+        finishing(.cleaningUp)
         do {
             try await recovering(repo) {
                 try await restic.forget(repo: repo, retention: settings.retention, tag: Self.tag)
@@ -549,10 +557,22 @@ public final class BackupEngine: Sendable {
         }
         // Keeps the readme opening this copy of the app, also after it was moved or updated.
         if !repo.isRemote { OpenWith.set(on: Self.readmeURL(near: repo.url)) }
-        let stored = try? await restic.storedSize(repo: try self.repo(for: updated, on: volume))
+        finishing(.measuring)
+        let stored = await storedSize(repo: try self.repo(for: updated, on: volume))
         return BackupRunResult(
             create: created, kind: made.kind, folderIndexSnapshot: made.folderIndexSnapshot, incremental: made.incremental,
             storedSize: stored, repositoryID: id, maintenanceWarnings: warnings, disk: updated)
+    }
+
+    /// Disk space the repository uses. nl-engine reads only the file list; restic's fallback opens every snapshot.
+    private func storedSize(repo: ResticRepo) async -> Int64? {
+        if let engine {
+            do { return try await engine.storedSize(repo: repo) } catch {
+                backupLog.error("Measuring the backups failed: \(error.localizedDescription)")
+                return nil
+            }
+        }
+        return try? await restic.storedSize(repo: repo)
     }
 
     struct MadeBackup {

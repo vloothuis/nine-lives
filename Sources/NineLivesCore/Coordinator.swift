@@ -20,6 +20,8 @@ public struct ProgressInfo: Equatable, Sendable {
     public var kindStarted = Date()
     /// How long the last backup of the same kind took to this disk, nil when unknown.
     public var expectedDuration: TimeInterval?
+    /// Set once the snapshot is saved and the app cleans up or measures the backups.
+    public var finishing: FinishingStep?
 
     /// Rough time left, nil when there is no previous backup of this kind or it already took longer.
     public func remaining(now: Date = Date()) -> TimeInterval? {
@@ -476,10 +478,19 @@ public final class BackupCoordinator {
         activity = .backingUp(diskID: id, info)
     }
 
+    private func backupFinishing(_ step: FinishingStep) {
+        guard case .backingUp(let id, var info) = activity else { return }
+        info.finishing = step
+        info.currentPath = ""
+        info.fraction = nil
+        activity = .backingUp(diskID: id, info)
+    }
+
     /// The bar follows elapsed time against the last backup of the same kind. It turns indeterminate when there
     /// is no such backup or this one takes longer.
     private func updateProgress(_ p: CreateProgress) {
-        guard case .backingUp(let id, var info) = activity else { return }
+        // A late progress line must not bring back the last file once the snapshot is saved.
+        guard case .backingUp(let id, var info) = activity, info.finishing == nil else { return }
         info.files = p.fileCount
         info.bytes = p.originalSize
         info.sentBytes = p.deduplicatedSize
@@ -518,6 +529,8 @@ public final class BackupCoordinator {
             }
             let result = try await engine.runBackup(disk: disk, on: volume, settings: state.settings, starting: { [weak self] k in
                 Task { @MainActor in self?.backupStarting(k) }
+            }, finishing: { [weak self] step in
+                Task { @MainActor in self?.backupFinishing(step) }
             }) { [weak self] p in
                 Task { @MainActor in self?.updateProgress(p) }
             }
