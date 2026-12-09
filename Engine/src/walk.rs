@@ -22,7 +22,7 @@ use crate::{
     output::Out,
 };
 
-/// Extended attributes that macOS manages and recreates itself. They are left out of backups.
+/// Extended attributes that macOS manages itself. They are left out of backups.
 /// `com.apple.data-container-personality` is several MB on each folder in `~/Library/Containers`,
 /// so every backup that touched that folder stored about 900 MB of it again.
 const SKIPPED_XATTRS: &[&str] = &["com.apple.data-container-personality"];
