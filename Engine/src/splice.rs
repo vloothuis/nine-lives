@@ -427,6 +427,8 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
                     continue;
                 }
                 let mut n = n;
+                // Nodes from older snapshots may still hold them.
+                crate::walk::strip_xattrs(&mut n);
                 if let Some(id) = built.get(&child) {
                     // Rebuilt folders get their fresh node, except sources: rustic gives those a
                     // placeholder node, so the parent's is kept.
