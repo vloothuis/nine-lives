@@ -97,6 +97,12 @@ archiver `rustic backup` uses. That archiver needs a strict order, which the wal
   placeholders in both sweep and splice;
 - sources sorted and not nested.
 
+The walker leaves out the extended attribute `com.apple.data-container-personality`. macOS puts it on each
+folder in `~/Library/Containers`, at up to 8.5 MB per folder. With it, that folder's
+listing was about 900 MB, stored again on every backup that touched the folder. A splice also removes it from
+nodes it copies from an older snapshot. Plain restic still stores it, so a sweep and `restic backup` differ
+there.
+
 A folder is opened before its node is emitted. If it cannot be read, the folder is left out and an error is
 reported. restic does the same, and an empty folder in a snapshot would look like lost data at restore.
 
@@ -295,6 +301,7 @@ What must be protected:
 | Cache trimming deletes files outside the cache | Only 64-hex names in `<cache-dir>/<repository ID>/data/<xx>/`, regular files only, links not followed. The repository ID comes from the decrypted, authenticated config |
 | restic and the engine disturb each other's cache files | Both write a temporary file and rename it, and each only deletes 64-hex names, never the other's temporary files. Every blob read from the cache is authenticated, so a damaged file is an error, never wrong data, and deleting a cached file only costs a download |
 | A server hides packs, so the engine drops cached packs | The cache only saves downloads. An empty list deletes nothing, and a dropped pack is read from the server again |
+| A skipped extended attribute is needed at restore | Only one attribute, by exact name, on folders that macOS's container manager owns. File content and all other attributes are kept. Residual risk: a restored container folder lacks it, and whether macOS recreates it is not tested |
 | `size` reports a wrong number, because a server lies or prune runs at the same time | The number is only shown as "Backups use". Nothing is decided from it, and the next backup measures again |
 | Resource exhaustion on a huge change list | The change list is deduplicated. Above 50,000 folders, Nine Lives does a sweep instead |
 | The engine has a serious bug in the field | A hidden setting falls back to `restic backup` for one release |

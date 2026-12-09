@@ -22,6 +22,16 @@ use crate::{
     output::Out,
 };
 
+/// Extended attributes that macOS manages itself. They are left out of backups.
+/// `com.apple.data-container-personality` is several MB on each folder in `~/Library/Containers`,
+/// so every backup that touched that folder stored about 900 MB of it again.
+const SKIPPED_XATTRS: &[&str] = &["com.apple.data-container-personality"];
+
+/// Removes the skipped extended attributes from a node.
+pub fn strip_xattrs(node: &mut Node) {
+    node.meta.extended_attributes.retain(|x| !SKIPPED_XATTRS.contains(&x.name.as_str()));
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
     pub patterns: PatternList,
@@ -176,7 +186,10 @@ impl Walker {
                 continue;
             }
             match self.save_opts.map_path(path.clone(), &m) {
-                Ok(ReadSourceEntry { path, node, open }) => entries.push(Entry { path, node, open }),
+                Ok(ReadSourceEntry { path, mut node, open }) => {
+                    strip_xattrs(&mut node);
+                    entries.push(Entry { path, node, open });
+                }
                 Err(e) => self.out.error(&path, e),
             }
         }
@@ -186,7 +199,9 @@ impl Walker {
     /// The node of a folder itself, with the same metadata a listing of its parent gives.
     pub fn own_node(&self, dir: &Path) -> std::io::Result<Node> {
         let m = crate::retry::io(|| std::fs::symlink_metadata(dir))?;
-        self.save_opts.map_path(dir.to_path_buf(), &m).map(|e| e.node).map_err(std::io::Error::other)
+        let mut node = self.save_opts.map_path(dir.to_path_buf(), &m).map(|e| e.node).map_err(std::io::Error::other)?;
+        strip_xattrs(&mut node);
+        Ok(node)
     }
 }
 
@@ -286,5 +301,25 @@ impl Iterator for SweepIter {
         }
         self.last = Some(e.path.clone());
         Some(Ok(ReadSourceEntry { path: e.path, node: e.node, open: e.open }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_only_skipped_xattrs() {
+        let mut node: Node = serde_json::from_str(
+            r#"{"name":"c","type":"dir","mode":493,"mtime":null,"atime":null,"ctime":null,"uid":0,"gid":0,
+               "extended_attributes":[
+                 {"name":"com.apple.FinderInfo","value":"AAAA"},
+                 {"name":"com.apple.data-container-personality","value":"AAAAAAAA"},
+                 {"name":"com.apple.containermanager.identity","value":"AAAA"}]}"#,
+        )
+        .unwrap();
+        strip_xattrs(&mut node);
+        let names: Vec<_> = node.meta.extended_attributes.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["com.apple.FinderInfo", "com.apple.containermanager.identity"]);
     }
 }
