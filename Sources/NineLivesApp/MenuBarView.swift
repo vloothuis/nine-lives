@@ -36,6 +36,7 @@ struct MenuBarView: View {
             }
 
             if !c.state.disks.isEmpty {
+                let alerts = c.diskAlerts
                 Divider()
                 ForEach(c.state.disks) { disk in
                     HStack {
@@ -50,6 +51,7 @@ struct MenuBarView: View {
                                 }
                             }
                             .font(.caption).foregroundStyle(.secondary)
+                            if let alert = alerts[disk.id] { DiskAlertLine(alert: alert, compact: true).font(.caption) }
                         }
                         Spacer()
                         if c.isConnected(disk) {

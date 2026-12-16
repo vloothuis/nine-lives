@@ -606,6 +606,81 @@ func fakeVolume(at url: URL, encrypted: Bool) -> VolumeInfo {
         #expect(!FolderGlob.covers("/h/FP/*/w", "/h/FP/U1/v"))
     }
 
+    @Test func itemsInSharedFoldersStandForThemselves() {
+        let home = "/Users/a", gc = "/Users/a/Library/Group Containers"
+        let groups = BackupNotes.group([
+            "read \(gc)/one: interrupted system call",
+            "read \(gc)/two: interrupted system call",
+            "open /Users/a/.Trash: operation not permitted",
+            "open /Users/a/Documents: operation not permitted",
+        ], home: home)
+        #expect(groups.map(\.folder) == ["\(gc)/one", "\(gc)/two", "/Users/a/.Trash", "/Users/a/Documents"])
+        #expect(groups.map { BackupNotes.canSkip($0, home: home) } == [true, true, true, false])
+    }
+
+    @Test func noWildcardDirectlyBelowASharedFolder() {
+        let files = ["/h/Documents/a-1/f", "/h/Documents/a-2/f"]
+        let messages = files.map { "open \($0): permission denied" }
+        let groups = BackupNotes.group(messages, index: index(files, unreadable: files), home: "/h")
+        #expect(groups.map(\.folder) == ["/h/Documents/a-1", "/h/Documents/a-2"])
+    }
+
+    @Test func vanishedFilesAreGroupedByFolder() {
+        let groups = BackupNotes.vanished([
+            "read /h/a/1: no such file or directory",
+            "read /h/b/1: no such file or directory",
+            "read /h/b/2: no such file or directory",
+            "read /h/c/1: permission denied",
+        ])
+        #expect(groups.map(\.folder) == ["/h/b", "/h/a"])
+        #expect(groups.map(\.paths.count) == [2, 1])
+        let shared = BackupNotes.vanished(["read /h/Documents/x.tmp: no such file or directory"])
+        #expect(!BackupNotes.canSkip(shared[0], home: "/h"))
+    }
+
+    @Test func onlyUndecidedNotesAreOpen() {
+        let messages = [
+            "open /h/a/b/1: permission denied",
+            "open /h/c/d/1: operation not permitted",
+            "read /h/e/f/1: interrupted system call",
+            "read /h/g/1: no such file or directory",
+            "Cleaning up old backups failed",
+        ]
+        var r = BackupRecord(diskID: "d", diskName: "d", start: Date(), end: Date(), outcome: .warning,
+                             messages: messages, trigger: .manual)
+        let groups = BackupNotes.group(messages, home: "/h")
+        func causes(_ patterns: [String] = [], access: Bool = true) -> [BackupNoteGroup.Cause] {
+            BackupNotes.open(groups, record: r, patterns: patterns, fullDiskAccess: access).map(\.cause)
+        }
+        #expect(causes() == [.unreadable, .protected, .other])
+        #expect(causes(["/h/a"]) == [.protected, .other])
+        // Blocked without Full Disk Access: counts until access is given.
+        r.fullDiskAccess = false
+        #expect(causes() == [.unreadable, .other])
+        #expect(causes(access: false) == [.unreadable, .protected, .other])
+        r.ignoredMessages = ["Cleaning up old backups failed"]
+        #expect(causes() == [.unreadable])
+    }
+
+    @Test func ignoredMessagesSurviveSaving() throws {
+        var r = BackupRecord(diskID: "d", diskName: "d", start: Date(), end: Date(), outcome: .warning,
+                             messages: ["m"], trigger: .manual)
+        r.ignoredMessages = ["m"]
+        let back = try JSONDecoder().decode(BackupRecord.self, from: JSONEncoder().encode(r))
+        #expect(back.ignoredMessages == ["m"])
+    }
+
+    @Test func onlyTheUsersOwnRulesCanBeRemoved() {
+        let rules = [
+            ExcludeRule(id: "mine", title: "", detail: "", kind: .absolute, value: "/h/x", builtIn: false),
+            ExcludeRule(id: "off", title: "", detail: "", kind: .absolute, value: "/h/x/y", enabled: false, builtIn: false),
+            ExcludeRule(id: "builtin", title: "", detail: "", kind: .absolute, value: "/h/x/y"),
+            ExcludeRule(id: "other", title: "", detail: "", kind: .absolute, value: "/h/z", builtIn: false),
+        ]
+        let g = BackupNoteGroup(cause: .unreadable, folder: "/h/x/y", paths: [], messages: [])
+        #expect(BackupCoordinator.userRules(rules, skipping: g).map(\.id) == ["mine"])
+    }
+
     @Test func skipIsNarrowAndLiteral() {
         #expect(!BackupNotes.canSkip("/", home: "/Users/a"))
         #expect(!BackupNotes.canSkip("/Users", home: "/Users/a"))

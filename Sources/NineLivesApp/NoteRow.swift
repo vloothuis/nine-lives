@@ -40,9 +40,13 @@ struct NoteRow: View {
                 Text("Another program was using many files, or macOS interrupted the read. A later backup tries again, and a quick backup keeps the copy from the last backup. Skip the folder only if you do not need it in your backup.")
                     .font(.callout).foregroundStyle(.secondary)
                 skipControls
+            case .vanished:
+                Text(g.paths.count == 1 ? "1 item in \(place)" : "\(g.paths.count) items in \(place)")
+                    .font(.callout.weight(.medium))
+                skipControls
             case .other:
                 ForEach(g.messages, id: \.self) { Text($0).font(.callout).textSelection(.enabled) }
-                if g.folder != nil { skipControls }
+                skipControls
             }
         }
         .help(g.paths.joined(separator: "\n"))
@@ -56,10 +60,21 @@ struct NoteRow: View {
 
     @ViewBuilder private var skipControls: some View {
         let g = group
-        if BackupNotes.canSkip(g) {
-            if c.isSkipped(g) {
+        if c.isSkipped(g) {
+            let rules = c.userRules(skipping: g)
+            if rules.isEmpty {
                 Text("Skipped from the next backup on.").font(.callout).foregroundStyle(.secondary)
             } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Skipped from the next backup on, by your rule for \(rules.map(\.title).joined(separator: ", ")).")
+                        .foregroundStyle(.secondary)
+                    Button("Stop Skipping") { c.stopSkipping(g) }.buttonStyle(.link)
+                        .help("Remove this rule, so the next backup reads the folder again")
+                }
+                .font(.callout)
+            }
+        } else if BackupNotes.canSkip(g) {
+            Group {
                 Button(g.folders.count > 1 ? "Skip all \(g.folders.count) folders" : "Skip \(folder)") { c.skip(g) }
                     .help(g.folders.joined(separator: "\n"))
                 if g.folders.count > 1, let e = g.extra {
@@ -68,6 +83,18 @@ struct NoteRow: View {
                          : "In the last backup, this also skips \(e.folders == 1 ? "1 other folder" : "\(e.folders) other folders") with \(e.items == 1 ? "1 item" : "\(e.items.formatted()) items").")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            }
+        } else if g.cause != .vanished, g.cause != .busy {
+            // Nothing to skip, so the note can only be put aside.
+            if record.ignores(g) {
+                HStack(spacing: 6) {
+                    Text("Ignored for this backup.").foregroundStyle(.secondary)
+                    Button("Undo") { c.setIgnored(false, g, in: record) }.buttonStyle(.link)
+                }
+                .font(.callout)
+            } else {
+                Button("Ignore") { c.setIgnored(true, g, in: record) }
+                    .help("Stop counting this note. A later backup with the same problem shows it again.")
             }
         }
     }

@@ -9,6 +9,8 @@ public struct BackupNoteGroup: Identifiable, Equatable, Sendable {
         case protected
         /// The Mac was busy: a system call was interrupted or no file handles were free. A later backup tries again.
         case busy
+        /// The files disappeared while the backup ran. This is normal.
+        case vanished
         /// Anything Nine Lives cannot classify.
         case other
     }
@@ -52,7 +54,7 @@ public enum BackupNotes {
         var groups: [BackupNoteGroup] = []
         for m in messages {
             let lower = m.lowercased()
-            if lower.hasSuffix("no such file or directory") { continue }
+            if lower.hasSuffix(vanishedSuffix) { continue }
             let cause: BackupNoteGroup.Cause =
                 lower.hasSuffix("operation not permitted") ? .protected :
                 lower.hasSuffix("permission denied") ? .unreadable :
@@ -61,7 +63,11 @@ public enum BackupNotes {
             // has is read as a path, so a sentence never becomes a folder to skip.
             let path = cause == .unreadable || cause == .protected ? path(in: m)
                      : itemErrorPrefixes.contains(where: m.hasPrefix) ? path(in: m) : nil
-            let folder = path.map { ($0 as NSString).deletingLastPathComponent }
+            let folder = path.map { path in
+                let parent = (path as NSString).deletingLastPathComponent
+                // Skipping a shared folder would skip far more than the item, so the item stands for itself.
+                return isShared(parent, home: home) ? path : parent
+            }
             if let folder, let i = groups.firstIndex(where: { $0.cause == cause && $0.folder == folder }) {
                 if let path, !groups[i].paths.contains(path) { groups[i].paths.append(path) }
                 if !groups[i].messages.contains(m) { groups[i].messages.append(m) }
@@ -77,6 +83,43 @@ public enum BackupNotes {
         return merge(groups, index: index, home: home)
     }
 
+    /// Files that disappeared while the backup ran, grouped by folder with the largest group first.
+    public static func vanished(_ messages: [String]) -> [BackupNoteGroup] {
+        var order: [String] = []
+        var byFolder: [String: (paths: [String], messages: [String])] = [:]
+        for m in messages where m.lowercased().hasSuffix(vanishedSuffix) {
+            guard let path = path(in: m) else { continue }
+            let folder = (path as NSString).deletingLastPathComponent
+            if byFolder[folder] == nil { order.append(folder) }
+            byFolder[folder, default: ([], [])].paths.append(path)
+            byFolder[folder, default: ([], [])].messages.append(m)
+        }
+        return order.map { BackupNoteGroup(cause: .vanished, folder: $0, paths: byFolder[$0]!.paths, messages: byFolder[$0]!.messages) }
+            .enumerated().sorted { ($1.element.paths.count, $0.offset) < ($0.element.paths.count, $1.offset) }.map(\.element)
+    }
+
+    /// The notes the user can still decide something about.
+    /// - Parameters:
+    ///   - patterns: the skip patterns in effect now.
+    ///   - fullDiskAccess: whether Nine Lives has Full Disk Access now.
+    static func open(_ groups: [BackupNoteGroup], record: BackupRecord, patterns: [String],
+                     fullDiskAccess: @autoclosure () -> Bool) -> [BackupNoteGroup] {
+        groups.filter { g in
+            switch g.cause {
+            case .busy, .vanished: return false
+            // The next backup tries these again.
+            case .protected where record.fullDiskAccess == false && fullDiskAccess(): return false
+            case .protected, .unreadable, .other: return !isSkipped(g, patterns: patterns) && !record.ignores(g)
+            }
+        }
+    }
+
+    /// True when the patterns skip every folder of the group.
+    static func isSkipped(_ group: BackupNoteGroup, patterns: [String]) -> Bool {
+        !group.folders.isEmpty && group.folders.allSatisfy { f in patterns.contains { FolderGlob.covers($0, f) } }
+    }
+
+    static let vanishedSuffix = "no such file or directory"
     static let busySuffixes = ["interrupted system call", "too many open files in system", "too many open files"]
     /// How item errors start: nl-engine's `read /path: ...` and restic's `open /path: ...` or `lstat /path: ...`.
     static let itemErrorPrefixes = ["read /", "open /", "lstat /"]
@@ -95,7 +138,8 @@ public enum BackupNotes {
                     guard groups[i].cause == groups[j].cause, groups[i].cause == .unreadable || groups[i].cause == .protected else { continue }
                     let folders = groups[i].folders + groups[j].folders.filter { !groups[i].folders.contains($0) }
                     guard let c = generalize(folders, lastMayDiffer: index != nil),
-                          canSkip(prefixOf: c.display, home: home) else { continue }
+                          canSkip(prefixOf: c.display, home: home),
+                          !isShared((c.display as NSString).deletingLastPathComponent, home: home) else { continue }
                     var extra: FolderIndex.Extra?
                     if let index {
                         guard let e = index.extra(of: c.pattern, besides: folders),
@@ -170,9 +214,21 @@ public enum BackupNotes {
         return canSkip(String(before[..<slash]), home: home)
     }
 
-    /// False when the group's pattern could cover the home folder or one of its parents.
+    /// Folders in the home folder that hold data of many apps or the user's own documents.
+    static let sharedFolders: Set<String> = [
+        "Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public",
+        "Library/Application Support", "Library/Caches", "Library/Containers", "Library/Daemon Containers",
+        "Library/Group Containers", "Library/Mobile Documents", "Library/Preferences",
+    ]
+
+    /// True for the home folder and the folders in it that are too broad to skip from a note.
+    static func isShared(_ folder: String, home: String) -> Bool {
+        folder == home || (folder.hasPrefix(home + "/") && sharedFolders.contains(String(folder.dropFirst(home.count + 1))))
+    }
+
+    /// False when the group's pattern could cover a shared folder, the home folder or one of its parents.
     public static func canSkip(_ group: BackupNoteGroup, home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> Bool {
-        guard let folder = group.folder else { return false }
+        guard let folder = group.folder, !isShared(folder, home: home) else { return false }
         return canSkip(prefixOf: folder, home: home)
     }
 
