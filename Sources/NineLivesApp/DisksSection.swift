@@ -9,9 +9,10 @@ struct DisksSection: View {
     @State private var ejectError: String?
 
     var body: some View {
+        let alerts = c.diskAlerts
         VStack(alignment: .leading, spacing: 8) {
             Text("Backup disks").font(.headline)
-            ForEach(c.state.disks) { disk in diskCard(disk) }
+            ForEach(c.state.disks) { disk in diskCard(disk, alert: alerts[disk.id]) }
             if c.state.disks.count == 1 {
                 Label("Tip: add a second disk and keep it somewhere else, for example at work. Nine Lives backs up whichever disk is connected.",
                       systemImage: "lightbulb")
@@ -30,7 +31,7 @@ struct DisksSection: View {
         } message: { Text(ejectError ?? "") }
     }
 
-    private func diskCard(_ disk: KnownDisk) -> some View {
+    private func diskCard(_ disk: KnownDisk, alert: BackupCoordinator.DiskAlert?) -> some View {
         let connected = c.isConnected(disk)
         let volume = c.connectedVolume(for: disk)
         return Card {
@@ -48,6 +49,7 @@ struct DisksSection: View {
                             Text(!c.monitor.loaded ? "Checking…" : connected ? disk.onlineText : disk.offlineText)
                                 .font(.callout).foregroundStyle(.secondary)
                         }
+                        if let alert { DiskAlertLine(alert: alert).font(.callout) }
                     }
                     Spacer()
                     if connected {

@@ -20,7 +20,6 @@ struct OverviewView: View {
                 if case .working(let text) = c.activity {
                     Card { HStack { ProgressView().controlSize(.small); Text(text) } }
                 }
-                notes
                 if !c.state.disks.isEmpty { DisksSection() }
             }
             .padding(24)
@@ -175,42 +174,6 @@ struct OverviewView: View {
                 Text("\(info.files.formatted()) files · \(Fmt.bytes(info.bytes)) checked" + (info.sentBytes > 0 ? " · \(Fmt.bytes(info.sentBytes)) sent" : ""))
                     .font(.callout).foregroundStyle(.secondary)
                 Text(info.currentPath).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
-            }
-        }
-    }
-
-    @ViewBuilder private var notes: some View {
-        ForEach(c.currentResults) { r in result(r) }
-    }
-
-    /// The messages of one disk's latest backup, with the disk and the time it ended.
-    private func result(_ r: BackupRecord) -> some View {
-        let when = r.end.formatted(date: .abbreviated, time: .shortened)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(r.outcome == .failed ? "Backup to \(r.diskName) failed" : "Notes from the backup to \(r.diskName)")
-                    .font(.headline)
-                Text(when).font(.callout).foregroundStyle(.secondary)
-            }
-            Card {
-                VStack(alignment: .leading, spacing: 6) {
-                    if r.outcome == .failed, let m = r.messages.first {
-                        ErrorBox(error: ShownError(m, details: r.details))
-                    } else {
-                        let groups = c.noteGroups(for: r)
-                        ForEach(groups.prefix(5)) { g in NoteRow(group: g, record: r) }
-                        if groups.count > 5 {
-                            HStack(spacing: 4) {
-                                Text("And \(groups.count - 5) more.")
-                                Button("Show in Activity") { openWindow(id: WindowID.activity) }.buttonStyle(.link)
-                            }
-                            .font(.callout).foregroundStyle(.secondary)
-                        }
-                        if groups.isEmpty {
-                            Text("Some files changed or disappeared while the backup ran. This is normal.").font(.callout)
-                        }
-                    }
-                }
             }
         }
     }

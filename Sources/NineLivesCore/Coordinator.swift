@@ -120,7 +120,7 @@ public final class BackupCoordinator {
         if let g = indexedNotes[r.id] { return g }
         if let g = noteCache[r.id] { return g }
         let groups = BackupNotes.group(r.messages)
-        if noteCache.count >= 4 { noteCache.removeAll() }
+        if noteCache.count >= 16 { noteCache.removeAll() }
         noteCache[r.id] = groups
         if groups.contains(where: { $0.cause != .other }), let name = r.folderIndexSnapshot ?? r.archiveName, !indexing.contains(r.id) {
             indexing.insert(r.id)
@@ -664,9 +664,39 @@ public final class BackupCoordinator {
 
     /// True when enabled rules already skip every folder of the group.
     public func isSkipped(_ group: BackupNoteGroup) -> Bool {
+        BackupNotes.isSkipped(group, patterns: skipPatterns)
+    }
+
+    private var skipPatterns: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let patterns = state.settings.rules.filter(\.enabled).compactMap { $0.pattern(home: home) }
-        return !group.folders.isEmpty && group.folders.allSatisfy { f in patterns.contains { FolderGlob.covers($0, f) } }
+        return state.settings.rules.filter(\.enabled).compactMap { $0.pattern(home: home) }
+    }
+
+    /// The user's own enabled rules that skip a folder of the group.
+    public func userRules(skipping group: BackupNoteGroup) -> [ExcludeRule] {
+        Self.userRules(state.settings.rules, skipping: group)
+    }
+
+    nonisolated static func userRules(_ rules: [ExcludeRule], skipping group: BackupNoteGroup) -> [ExcludeRule] {
+        rules.filter { r in
+            r.enabled && !r.builtIn && r.kind == .absolute && group.folders.contains { FolderGlob.covers(r.value, $0) }
+        }
+    }
+
+    /// Removes the user's own rules that skip the group, so the next backup reads its folders again.
+    public func stopSkipping(_ group: BackupNoteGroup) {
+        let ids = Set(userRules(skipping: group).map(\.id))
+        guard !ids.isEmpty else { return }
+        updateSettings { $0.rules.removeAll { ids.contains($0.id) } }
+    }
+
+    /// Ignores a note of one backup, or takes that back. Later backups report it again.
+    public func setIgnored(_ ignored: Bool, _ group: BackupNoteGroup, in record: BackupRecord) {
+        guard let i = state.history.firstIndex(where: { $0.id == record.id }) else { return }
+        var messages = (state.history[i].ignoredMessages ?? []).filter { !group.messages.contains($0) }
+        if ignored { messages += group.messages }
+        state.history[i].ignoredMessages = messages.isEmpty ? nil : messages
+        save()
     }
 
     /// Forgets a single-item answer, so the item is asked about again after the next backup.
@@ -780,6 +810,34 @@ public final class BackupCoordinator {
         var running: String?
         if case .backingUp(let id, _) = activity { running = id }
         return Self.currentResults(history: state.history, disks: state.disks.map(\.id), running: running)
+    }
+
+    /// What the user should know about a disk's latest backup.
+    public struct DiskAlert: Sendable {
+        public enum Kind: Equatable, Sendable {
+            case failed(reason: String?)
+            /// The number of notes the user can still decide something about.
+            case notes(Int)
+        }
+        public var recordID: BackupRecord.ID
+        public var date: Date
+        public var kind: Kind
+    }
+
+    /// The alerts to show now, by disk ID. A disk without one has nothing that needs the user.
+    public var diskAlerts: [String: DiskAlert] {
+        let patterns = skipPatterns
+        var out: [String: DiskAlert] = [:]
+        for r in currentResults {
+            if r.outcome == .failed {
+                out[r.diskID] = DiskAlert(recordID: r.id, date: r.end, kind: .failed(reason: r.messages.first))
+            } else {
+                let open = BackupNotes.open(noteGroups(for: r), record: r, patterns: patterns,
+                                            fullDiskAccess: Permissions.hasFullDiskAccess())
+                if !open.isEmpty { out[r.diskID] = DiskAlert(recordID: r.id, date: r.end, kind: .notes(open.count)) }
+            }
+        }
+        return out
     }
 
     /// The latest finished backup of each known disk that left messages, newest first. A cancelled or

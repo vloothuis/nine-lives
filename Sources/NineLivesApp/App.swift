@@ -13,6 +13,8 @@ enum WindowID {
 final class Navigation {
     /// Disk to show in Restore, set when a backup disk's readme is opened.
     var restoreDiskID: String?
+    /// Backup to show in Activity, set when a disk's status line is clicked.
+    var activityRecordID: BackupRecord.ID?
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -94,6 +96,7 @@ struct NineLivesApp: App {
         Window("Activity", id: WindowID.activity) {
             ActivityView()
                 .environment(coordinator)
+                .environment(navigation)
                 .frame(minWidth: 640, minHeight: 400)
                 .showsInDock()
         }

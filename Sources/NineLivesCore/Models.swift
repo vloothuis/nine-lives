@@ -381,6 +381,14 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
     /// For a skipped record: how many skips in a row it stands for, and when the first one was.
     public var repeats: Int?
     public var skippedSince: Date?
+    /// Messages of notes the user chose to ignore for this backup.
+    public var ignoredMessages: [String]?
+
+    /// True when the user ignored every message of the note.
+    public func ignores(_ group: BackupNoteGroup) -> Bool {
+        guard let ignoredMessages, !group.messages.isEmpty else { return false }
+        return group.messages.allSatisfy(ignoredMessages.contains)
+    }
 
     public init(
         id: UUID = UUID(), diskID: String, diskName: String, start: Date, end: Date, outcome: Outcome,
@@ -400,7 +408,7 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, diskID, diskName, start, end, outcome, archiveName, stats, messages, details, trigger, kind
-        case folderIndexSnapshot, fullDiskAccess, skipped, repeats, skippedSince
+        case folderIndexSnapshot, fullDiskAccess, skipped, repeats, skippedSince, ignoredMessages
     }
 
     // Versions without `skipped` fail to read the whole state file on an unknown outcome, so a skipped run
@@ -423,6 +431,7 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
         fullDiskAccess = try c.decodeIfPresent(Bool.self, forKey: .fullDiskAccess)
         repeats = try c.decodeIfPresent(Int.self, forKey: .repeats)
         skippedSince = try c.decodeIfPresent(Date.self, forKey: .skippedSince)
+        ignoredMessages = try c.decodeIfPresent([String].self, forKey: .ignoredMessages)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -444,6 +453,7 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
         try c.encodeIfPresent(fullDiskAccess, forKey: .fullDiskAccess)
         try c.encodeIfPresent(repeats, forKey: .repeats)
         try c.encodeIfPresent(skippedSince, forKey: .skippedSince)
+        try c.encodeIfPresent(ignoredMessages, forKey: .ignoredMessages)
     }
 }
 

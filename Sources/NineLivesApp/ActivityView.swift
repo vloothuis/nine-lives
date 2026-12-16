@@ -4,6 +4,7 @@ import NineLivesCore
 /// Past backups in a list, with the selected backup's details next to it.
 struct ActivityView: View {
     @Environment(BackupCoordinator.self) private var c
+    @Environment(Navigation.self) private var navigation
     @State private var selection: BackupRecord.ID?
 
     private var selected: BackupRecord? {
@@ -17,8 +18,12 @@ struct ActivityView: View {
                                        description: Text("Finished backups show up here."))
             } else {
                 HSplitView {
-                    List(c.state.history, selection: $selection) { record in
-                        RecordRow(record: record).tag(record.id)
+                    ScrollViewReader { proxy in
+                        List(c.state.history, selection: $selection) { record in
+                            RecordRow(record: record).tag(record.id)
+                        }
+                        .onAppear { showRequested(proxy) }
+                        .onChange(of: navigation.activityRecordID) { showRequested(proxy) }
                     }
                     .frame(minWidth: 260, idealWidth: 300, maxWidth: 420)
                     Group {
@@ -35,6 +40,16 @@ struct ActivityView: View {
         }
         .navigationTitle("Activity")
         .onAppear { if selection == nil { selection = c.state.history.first?.id } }
+    }
+
+    /// Selects the backup another window asked for.
+    private func showRequested(_ proxy: ScrollViewProxy) {
+        guard let id = navigation.activityRecordID else { return }
+        navigation.activityRecordID = nil
+        guard c.state.history.contains(where: { $0.id == id }) else { return }
+        selection = id
+        // The list has no rows to scroll to until it has been laid out.
+        DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
     }
 }
 
@@ -107,6 +122,7 @@ private struct RecordRow: View {
 private struct RecordDetail: View {
     @Environment(BackupCoordinator.self) private var c
     let record: BackupRecord
+    @State private var showVanished = true
 
     private var messageList: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -155,8 +171,20 @@ private struct RecordDetail: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
                             }
-                        } else {
-                            Text("Some files changed or disappeared while the backup ran. This is normal.").font(.callout)
+                        }
+                        let vanished = BackupNotes.vanished(record.messages)
+                        if !vanished.isEmpty {
+                            let count = vanished.reduce(0) { $0 + $1.paths.count }
+                            DisclosureGroup("Files that disappeared during the backup (\(count))", isExpanded: $showVanished) {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Text("This is normal, and nothing needs to be done. Skip a folder only if you do not need it in your backup.")
+                                        .font(.callout).foregroundStyle(.secondary)
+                                    ForEach(vanished) { g in NoteRow(group: g, record: record) }
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                            }
                         }
                         DisclosureGroup("All messages (\(record.messages.count))") {
                             HStack {
