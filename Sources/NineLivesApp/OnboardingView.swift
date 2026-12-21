@@ -10,7 +10,6 @@ struct OnboardingView: View {
     @State private var hasAccess = Permissions.hasFullDiskAccess()
     @State private var launchAtLogin = true
     @State private var notifications = true
-    private let poll = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,10 +28,20 @@ struct OnboardingView: View {
                 ForEach(Page.allCases, id: \.rawValue) { p in
                     Circle().fill(p == page ? Color.accentColor : Color.secondary.opacity(0.3)).frame(width: 7, height: 7)
                 }
-            }.padding(.bottom, 16)
+            }
+            .padding(.bottom, 16)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Step \(page.rawValue + 1) of \(Page.allCases.count)")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onReceive(poll) { _ in hasAccess = Permissions.hasFullDiskAccess() }
+    }
+
+    /// Checks once a second while the access page shows, so the page updates when the user turns access on.
+    private func pollAccess() async {
+        while !Task.isCancelled {
+            hasAccess = Permissions.hasFullDiskAccess()
+            try? await Task.sleep(for: .seconds(1))
+        }
     }
 
     private func big(_ symbol: String, color: Color = .accentColor) -> some View {
@@ -76,6 +85,7 @@ struct OnboardingView: View {
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }.padding(.bottom, 24)
         }
+        .task { await pollAccess() }
     }
 
     private var options: some View {

@@ -83,7 +83,7 @@ struct DisksSection: View {
     }
 
     private func actionsMenu(_ disk: KnownDisk, connected: Bool) -> some View {
-        Menu {
+        Menu("Options for \(disk.name)", systemImage: "gearshape") {
             Button("Check Backups") { c.startVerification(diskID: disk.id, byUser: true) }
                 .disabled(!connected || !c.activity.isIdle)
             if connected, !disk.isRemote {
@@ -97,13 +97,11 @@ struct DisksSection: View {
             }
             Divider()
             Button("Forget Disk…", role: .destructive) { forgetting = disk }
-        } label: {
-            Image(systemName: "gearshape")
         }
+        .labelStyle(.iconOnly)
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Options for \(disk.name)")
-        .accessibilityLabel("Options for \(disk.name)")
     }
 
     private func row(_ label: String, _ value: String) -> some View {

@@ -60,8 +60,10 @@ struct SettingsView: View {
                         Image(systemName: "folder")
                         Text(displayPath(path))
                         Spacer()
-                        Button { c.updateSettings { $0.sources.removeAll { $0 == path } } } label: { Image(systemName: "minus.circle") }
-                            .buttonStyle(.plain).disabled(c.state.settings.sources.count < 2)
+                        Button("Remove \(displayPath(path))", systemImage: "minus.circle") {
+                            c.updateSettings { $0.sources.removeAll { $0 == path } }
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).disabled(c.state.settings.sources.count < 2)
                     }
                 }
                 Button("Add Folder…") { addFolder { p in c.updateSettings { if !$0.sources.contains(p) { $0.sources.append(p) } } } }
@@ -70,10 +72,8 @@ struct SettingsView: View {
             Section("Skipped automatically") {
                 ForEach(ruleCategories, id: \.self) { category in
                     DisclosureGroup {
-                        ForEach(c.state.settings.rules.indices.filter { c.state.settings.rules[$0].category == category }, id: \.self) { i in
-                            let rule = c.state.settings.rules[i]
-                            Toggle(isOn: Binding(get: { c.state.settings.rules[i].enabled },
-                                                 set: { v in c.updateSettings { $0.rules[i].enabled = v } })) {
+                        ForEach(c.state.settings.rules.filter { $0.category == category }) { rule in
+                            Toggle(isOn: ruleBinding(rule.id)) {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(rule.title)
                                     if !rule.detail.isEmpty { Text(rule.detail).font(.caption).foregroundStyle(.secondary) }
@@ -146,6 +146,17 @@ struct SettingsView: View {
         var seen: [String] = []
         for r in c.state.settings.rules where !seen.contains(r.category) { seen.append(r.category) }
         return seen.filter { $0 != ExcludeRule.defaultCategory } + seen.filter { $0 == ExcludeRule.defaultCategory }
+    }
+
+    /// Looks the rule up by id on every read and write, so the toggle stays on the right rule when the list changes.
+    private func ruleBinding(_ id: ExcludeRule.ID) -> Binding<Bool> {
+        Binding(
+            get: { c.state.settings.rules.first { $0.id == id }?.enabled ?? false },
+            set: { on in
+                c.updateSettings { s in
+                    if let i = s.rules.firstIndex(where: { $0.id == id }) { s.rules[i].enabled = on }
+                }
+            })
     }
 
     /// On when every rule in the category is on, off when none is, and a switch for the whole group.
