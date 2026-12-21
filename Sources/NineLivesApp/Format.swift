@@ -3,10 +3,7 @@ import NineLivesCore
 
 enum Fmt {
     static func bytes(_ n: Int64) -> String {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        f.allowsNonnumericFormatting = false
-        return f.string(fromByteCount: n)
+        n.formatted(.byteCount(style: .file, spellsOutZero: false))
     }
 
     static func relative(_ d: Date) -> String {
@@ -32,7 +29,7 @@ enum Fmt {
     }
 
     /// The backup's kind and rough time left, for progress views.
-    static func backupStatus(_ info: ProgressInfo, now: Date = Date()) -> String {
+    static func backupStatus(_ info: ProgressInfo, now: Date = .now) -> String {
         switch info.finishing {
         case .cleaningUp: return "Backup saved · Removing old backups"
         case .measuring: return "Backup saved · Measuring disk use"
@@ -86,7 +83,7 @@ struct Card<Content: View>: View {
 
 struct StatusSymbol: View {
     let status: OverallStatus
-    var size: CGFloat = 44
+    var size: Double = 44
 
     var body: some View {
         switch status {

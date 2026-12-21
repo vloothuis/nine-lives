@@ -7,8 +7,12 @@ struct RestoreView: View {
     @Environment(BackupCoordinator.self) private var c
     @Environment(Navigation.self) private var nav
 
+    /// The disk and backup the user picked. Changing either restarts the load.
     @State private var diskID: String?
+    @State private var archiveID: String?
     @State private var archives: [ArchiveInfo] = []
+    /// The disks the archive list was read for, so picking another backup does not read it again.
+    @State private var archivesKey: DiskKey?
     @State private var archive: ArchiveInfo?
     @State private var catalog: Catalog?
     @State private var path = ""
@@ -25,6 +29,20 @@ struct RestoreView: View {
     private var disk: KnownDisk? { connectedDisks.first { $0.id == diskID } ?? connectedDisks.first }
     private var selectedEntries: [CatalogEntry] { entries.filter { selection.contains($0.id) } }
     private var isSearching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    private struct DiskKey: Equatable {
+        var connected: [String]
+        var disk: String?
+    }
+
+    private struct LoadKey: Equatable {
+        var disk: DiskKey
+        var archive: String?
+    }
+
+    private var loadKey: LoadKey {
+        LoadKey(disk: DiskKey(connected: connectedDisks.map(\.id), disk: disk?.id), archive: archiveID)
+    }
 
     var body: some View {
         Group {
@@ -48,21 +66,10 @@ struct RestoreView: View {
         }
         .navigationTitle("Restore")
         .searchable(text: $search, prompt: "Search the backup")
-        .onChange(of: search) { _, _ in reload() }
-        .task(id: connectedDisks.map(\.id)) {
-            if let id = nav.restoreDiskID {
-                nav.restoreDiskID = nil
-                diskID = id
-            }
-            await loadDisk()
-        }
-        .onChange(of: nav.restoreDiskID) { _, id in
-            guard let id else { return }
-            nav.restoreDiskID = nil
-            guard id != diskID else { return }
-            diskID = id
-            Task { await loadDisk() }
-        }
+        .onChange(of: search) { reload() }
+        .onAppear(perform: takeRequestedDisk)
+        .onChange(of: nav.restoreDiskID, takeRequestedDisk)
+        .task(id: loadKey) { await load(loadKey) }
         .confirmationDialog("Put the items back where they were?", isPresented: $confirmOriginal) {
             Button("Replace Current Files", role: .destructive) { restore(.originalLocation) }
         } message: {
@@ -79,7 +86,7 @@ struct RestoreView: View {
             Table(entries, selection: $selection) {
                 TableColumn("Name") { e in
                     HStack(spacing: 6) {
-                        Image(nsImage: icon(for: e)).resizable().frame(width: 18, height: 18)
+                        Image(nsImage: icon(for: e)).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(e.name)
                             if isSearching {
@@ -114,12 +121,12 @@ struct RestoreView: View {
     private var header: some View {
         HStack(spacing: 12) {
             if connectedDisks.count > 1 {
-                Picker("Disk", selection: Binding(get: { disk?.id ?? "" }, set: { diskID = $0; Task { await loadDisk() } })) {
+                Picker("Disk", selection: Binding(get: { disk?.id ?? "" }, set: { pick(disk: $0) })) {
                     ForEach(connectedDisks) { Text($0.name).tag($0.id) }
                 }.labelsHidden().frame(width: 150)
             }
             Picker("Backup from", selection: Binding(get: { archive?.id ?? "" }, set: { id in
-                if let a = archives.first(where: { $0.id == id }) { Task { await select(a) } }
+                archiveID = id
             })) {
                 ForEach(archives) { Text($0.date.formatted(date: .abbreviated, time: .shortened)).tag($0.id) }
             }.frame(width: 260)
@@ -133,9 +140,10 @@ struct RestoreView: View {
     private var breadcrumb: some View {
         let parts = path.split(separator: "/").map(String.init)
         return HStack(spacing: 4) {
-            Button { search = ""; navigate(to: "") } label: { Image(systemName: "externaldrive") }.buttonStyle(.plain)
+            Button("Top of the Backup", systemImage: "externaldrive") { search = ""; navigate(to: "") }
+                .labelStyle(.iconOnly).buttonStyle(.plain)
             ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
                 Button(part) { search = ""; navigate(to: parts[...i].joined(separator: "/")) }.buttonStyle(.plain)
             }
         }.lineLimit(1)
@@ -160,7 +168,7 @@ struct RestoreView: View {
             .fixedSize()
             .disabled(selection.isEmpty || !c.activity.isIdle)
             Button("Restore to Desktop") {
-                restore(.folder(FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]))
+                restore(.folder(.desktopDirectory))
             }
             .buttonStyle(.borderedProminent)
             .disabled(selection.isEmpty || !c.activity.isIdle)
@@ -193,38 +201,55 @@ struct RestoreView: View {
         entries = isSearching ? catalog.search(search.trimmingCharacters(in: .whitespaces)) : catalog.children(of: path)
     }
 
-    private func loadDisk() async {
+    /// Shows the disk whose readme the user opened in Finder.
+    private func takeRequestedDisk() {
+        guard let id = nav.restoreDiskID else { return }
+        nav.restoreDiskID = nil
+        pick(disk: id)
+    }
+
+    private func pick(disk id: String) {
+        guard id != disk?.id else { return }
+        diskID = id
+        archiveID = nil
+    }
+
+    /// Reads the archive list when the disks changed, then the chosen backup's contents.
+    /// A newer load cancels this one; a cancelled load leaves the state to the newer one.
+    private func load(_ key: LoadKey) async {
+        restored = nil
         error = nil
         catalog = nil
-        guard let disk else { return }
-        diskID = disk.id
-        loading = "Reading the list of backups…"
-        defer { loading = nil }
+        guard let disk else { loading = nil; return }
         do {
-            archives = try await c.archives(for: disk)
-            guard let newest = archives.first else {
+            if archivesKey != key.disk {
+                loading = "Reading the list of backups…"
+                let list = try await c.archives(for: disk)
+                try Task.checkCancellation()
+                archives = list
+                archivesKey = key.disk
+            }
+            guard let chosen = archives.first(where: { $0.id == key.archive }) ?? archives.first else {
+                loading = nil
                 error = "This disk has no backups yet."
                 return
             }
-            await select(newest)
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func select(_ a: ArchiveInfo) async {
-        guard let disk else { return }
-        archive = a
-        loading = "Reading the contents of this backup…"
-        loadedCount = 0
-        defer { loading = nil }
-        do {
-            let counter = ProgressCounter { n in Task { @MainActor in loadedCount = n } }
-            catalog = try await c.catalog(for: a, disk: disk) { counter.report($0) }
+            archive = chosen
+            loading = "Reading the contents of this backup…"
+            loadedCount = 0
+            let counter = ProgressCounter { n in
+                Task { @MainActor in if loadKey == key { loadedCount = n } }
+            }
+            let read = try await c.catalog(for: chosen, disk: disk) { counter.report($0) }
+            try Task.checkCancellation()
+            catalog = read
+            loading = nil
             search = ""
             let home = String(NSHomeDirectory().dropFirst())
-            navigate(to: catalog?.entry(at: home) != nil ? home : "")
+            navigate(to: read.entry(at: home) != nil ? home : "")
         } catch {
+            guard !Task.isCancelled else { return }
+            loading = nil
             self.error = error.localizedDescription
         }
     }

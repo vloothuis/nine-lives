@@ -117,7 +117,8 @@ extension View {
             NSApp.activate()
         }
         .onDisappear {
-            DispatchQueue.main.async {
+            // Waits a turn so the closing window no longer counts as visible.
+            Task { @MainActor in
                 if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
                     NSApp.setActivationPolicy(.accessory)
                 }
@@ -147,7 +148,7 @@ struct MenuBarLabel: View {
                 delegate.openMainWindow = { openWindow(id: WindowID.main) }
                 coordinator.onFullDiskAccessLost = {
                     openWindow(id: WindowID.main)
-                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.activate()
                 }
                 delegate.openFile = { file in
                     if let disk = coordinator.disk(holding: file) {

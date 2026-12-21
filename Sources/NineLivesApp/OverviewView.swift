@@ -28,22 +28,19 @@ struct OverviewView: View {
         .navigationTitle("Nine Lives")
         .toolbar {
             ToolbarItemGroup {
-                Button { openWindow(id: WindowID.restore) } label: {
-                    Label("Restore Files", systemImage: "clock.arrow.circlepath")
-                }
-                .help("Browse your backups and restore files")
-                Button { openWindow(id: WindowID.activity) } label: {
-                    Label("Activity", systemImage: "list.bullet.rectangle")
-                }
-                .help("Show past backups and checks")
-                Button { showAddDisk = true } label: {
-                    Label("Add Disk", systemImage: "plus")
-                }
-                .help("Add a backup disk or server")
+                Button("Restore Files", systemImage: "clock.arrow.circlepath", action: openRestore)
+                    .help("Browse your backups and restore files")
+                Button("Activity", systemImage: "list.bullet.rectangle", action: openActivity)
+                    .help("Show past backups and checks")
+                Button("Add Disk", systemImage: "plus") { showAddDisk = true }
+                    .help("Add a backup disk or server")
             }
         }
         .sheet(isPresented: $showAddDisk) { AddDiskSheet() }
     }
+
+    private func openRestore() { openWindow(id: WindowID.restore) }
+    private func openActivity() { openWindow(id: WindowID.activity) }
 
     private var accessLostCard: some View {
         Card {
@@ -93,7 +90,7 @@ struct OverviewView: View {
     }
 
     @ViewBuilder private func optionalGroup(_ f: OptionalFinding) -> some View {
-        let sizeText = ByteCountFormatter.string(fromByteCount: f.size, countStyle: .file)
+        let sizeText = Fmt.bytes(f.size)
         if f.items.count == 1, let item = f.items.first {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -114,7 +111,7 @@ struct OverviewView: View {
                         HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(URL(fileURLWithPath: item.path).lastPathComponent)
-                                Text("\(displayPath(item.path)), \(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))")
+                                Text("\(displayPath(item.path)), \(Fmt.bytes(item.size))")
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             }
                             Spacer()
@@ -172,7 +169,9 @@ struct OverviewView: View {
                 TimelineView(.periodic(from: .now, by: 30)) { t in
                     Text(Fmt.backupStatus(info, now: t.date)).font(.callout)
                 }
-                Text("\(info.files.formatted()) files · \(Fmt.bytes(info.bytes)) checked" + (info.sentBytes > 0 ? " · \(Fmt.bytes(info.sentBytes)) sent" : ""))
+                Text(info.sentBytes > 0
+                     ? "\(info.files.formatted()) files · \(Fmt.bytes(info.bytes)) checked · \(Fmt.bytes(info.sentBytes)) sent"
+                     : "\(info.files.formatted()) files · \(Fmt.bytes(info.bytes)) checked")
                     .font(.callout).foregroundStyle(.secondary)
                 Text(info.currentPath).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
             }
@@ -202,7 +201,7 @@ struct OverviewView: View {
                         if groups.count > 5 {
                             HStack(spacing: 4) {
                                 Text("And \(groups.count - 5) more.")
-                                Button("Show in Activity") { openWindow(id: WindowID.activity) }.buttonStyle(.link)
+                                Button("Show in Activity", action: openActivity).buttonStyle(.link)
                             }
                             .font(.callout).foregroundStyle(.secondary)
                         }

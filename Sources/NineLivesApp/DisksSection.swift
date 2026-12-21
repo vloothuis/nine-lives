@@ -19,15 +19,15 @@ struct DisksSection: View {
             }
         }
         .sheet(item: $showingPassphrase) { disk in PassphraseSheet(disk: disk) }
-        .confirmationDialog("Forget \(forgetting?.name ?? "disk")?", isPresented: Binding(
-            get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }), presenting: forgetting) { disk in
+        .confirmationDialog("Forget \(forgetting?.name ?? "disk")?", item: $forgetting) { disk in
             Button("Forget Disk", role: .destructive) { c.forgetDisk(disk.id) }
         } message: { _ in
             Text("Nine Lives stops using this disk. The backups on it are not deleted, and you can add the disk again later.")
         }
-        .alert("Could not eject", isPresented: Binding(get: { ejectError != nil }, set: { if !$0 { ejectError = nil } })) {
-            Button("OK") {}
-        } message: { Text(ejectError ?? "") }
+        .alert("Could not eject", item: $ejectError) { _ in
+        } message: { message in
+            Text(message)
+        }
     }
 
     private func diskCard(_ disk: KnownDisk) -> some View {
@@ -83,7 +83,7 @@ struct DisksSection: View {
     }
 
     private func actionsMenu(_ disk: KnownDisk, connected: Bool) -> some View {
-        Menu {
+        Menu("Options for \(disk.name)", systemImage: "gearshape") {
             Button("Check Backups") { c.startVerification(diskID: disk.id, byUser: true) }
                 .disabled(!connected || !c.activity.isIdle)
             if connected, !disk.isRemote {
@@ -97,13 +97,11 @@ struct DisksSection: View {
             }
             Divider()
             Button("Forget Disk…", role: .destructive) { forgetting = disk }
-        } label: {
-            Image(systemName: "gearshape")
         }
+        .labelStyle(.iconOnly)
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Options for \(disk.name)")
-        .accessibilityLabel("Options for \(disk.name)")
     }
 
     private func row(_ label: String, _ value: String) -> some View {
