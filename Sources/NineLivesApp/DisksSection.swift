@@ -19,15 +19,15 @@ struct DisksSection: View {
             }
         }
         .sheet(item: $showingPassphrase) { disk in PassphraseSheet(disk: disk) }
-        .confirmationDialog("Forget \(forgetting?.name ?? "disk")?", item: $forgetting) { disk in
+        .confirmationDialog("Forget \(forgetting?.name ?? "disk")?", isPresented: Binding(
+            get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }), presenting: forgetting) { disk in
             Button("Forget Disk", role: .destructive) { c.forgetDisk(disk.id) }
         } message: { _ in
             Text("Nine Lives stops using this disk. The backups on it are not deleted, and you can add the disk again later.")
         }
-        .alert("Could not eject", item: $ejectError) { _ in
-        } message: { message in
-            Text(message)
-        }
+        .alert("Could not eject", isPresented: Binding(get: { ejectError != nil }, set: { if !$0 { ejectError = nil } })) {
+            Button("OK") {}
+        } message: { Text(ejectError ?? "") }
     }
 
     private func diskCard(_ disk: KnownDisk) -> some View {
