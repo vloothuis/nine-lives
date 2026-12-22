@@ -30,12 +30,14 @@ test against it.
 nl-engine backup  --repo R [--ssh-json A] --tag T --host H [--parent ID] [--force] [filters] SOURCE...
 nl-engine splice  --repo R [--ssh-json A] --tag T --host H --parent ID --changed FILE [filters] SOURCE...
 nl-engine size    --repo R [--ssh-json A]
+nl-engine versions --repo R [--ssh-json A] --tag T -- PATH
 ```
 
 - `size` adds up the sizes of the repository's files, as the backend lists them, and prints
   `{"type":"size","bytes":N}`. It needs no password and takes no lock, because it reads only the file
   list. It replaces `restic stats --mode raw-data`, which opens every tree of every snapshot and took
   longer than the backup itself on a slow server.
+- `versions` lists one item in every snapshot. See [versions.md](versions.md).
 
 - `--ssh-json` is the ssh command as a JSON array of arguments. The engine runs it directly, never
   through a shell.

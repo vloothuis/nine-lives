@@ -27,9 +27,10 @@ print(" ".join(out))'
 }
 
 odd=$(printf 'we[i]rd*\n\xe2\x80\xa8"\\.txt')
+accented="$src/caf"$(printf '\xc3\xa9')
 mkdir -p "$src/dir/sub"
 restic -r "$repo" init -q
-echo one > "$src/dir/file"; echo x > "$src/dir/sub/same"; echo a > "$src/$odd"; ln -s /etc "$src/link"
+echo one > "$src/dir/file"; echo x > "$src/dir/sub/same"; echo a > "$src/$odd"; echo x > "$accented"; ln -s /etc "$src/link"
 snap
 echo two > "$src/dir/file"; snap
 touch -t 202001010000 "$src/dir/file"; snap
@@ -44,6 +45,7 @@ check "an unchanged file" "$(groups "$src/dir/sub/same")" "file:1 file:1 file:1 
 check "an unchanged folder" "$(groups "$src/dir/sub")" "dir:1 dir:1 dir:1 dir:1 dir:1 dir:1"
 check "a link" "$(groups "$src/link")" "symlink:1 symlink:1 symlink:1 symlink:2 symlink:2 symlink:2"
 check "a name with odd characters" "$(groups "$src/$odd")" "file:1 file:1 file:1 file:2 file:2 file:2"
+check "an accented name in composed form" "$(groups "$accented")" "file:1 file:1 file:1 file:1 file:1 file:1"
 check "an item that never existed" "$(groups "$src/nope")" ""
 check "a path below a file" "$(groups "$src/dir/sub/same/x")" ""
 for bad in "dir/file" "$src/dir/../dir/file" "/"; do

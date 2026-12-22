@@ -19,6 +19,8 @@ import Testing
         #expect(v.map(\.newest.id) == ["a7", "a6", "a4", "a3", "a2"])
         #expect(v.last?.oldest.id == "a1" && v.last?.backups == 2)
         #expect(BackupEngine.group([], in: a).isEmpty)
+        let gap = BackupEngine.group([item(a[0], "x"), item(a[2], "x")], in: Array(a[...2]), unreadable: [a[1].id])
+        #expect(gap.map(\.backups) == [2], "an unreadable backup does not split a version")
     }
 
     @Test func judgesEachMacApart() {
@@ -43,18 +45,22 @@ import Testing
         let volume = fakeVolume(at: vol, encrypted: false)
         let disk = try await engine.createDisk(on: volume, passphrase: "secret")
         let repo = try engine.repo(for: disk, on: volume)
-        let file = home.appendingPathComponent("no[t]es é.txt")
+        // Composed letters, written without Foundation, which would decompose them.
+        let name = "no[t]es \u{E9}.txt"
+        let path = home.path + "/" + name
         for text in ["first", "second", "second"] {
-            try text.write(to: file, atomically: true, encoding: .utf8)
+            let fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0o644)
+            #expect(fd >= 0 && write(fd, text, text.utf8.count) == text.utf8.count)
+            close(fd)
             _ = try await engine.restic.executeChecked(["backup", "--tag", BackupEngine.tag, home.path], repo: repo)
         }
         let archives = try await engine.archives(disk: disk, on: volume)
-        let entry = CatalogEntry(path: String(file.path.dropFirst()), name: file.lastPathComponent, isDirectory: false, isSymlink: false, size: 0, modified: nil)
+        let entry = CatalogEntry(path: String(path.dropFirst()), name: name, isDirectory: false, isSymlink: false, size: 0, modified: nil)
         let list = try await engine.versions(of: entry, in: archives, disk: disk, on: volume)
         #expect(list.unreadable == 0 && list.versions.map(\.backups) == [2, 1])
         let old = try #require(list.versions.last)
         #expect(old.item.size == 5 && old.item.modified != nil)
         let r = try await engine.restore(entries: [old.entry(at: entry.path)], from: old.newest, disk: disk, on: volume, target: .folder(root.appendingPathComponent("out")))
-        #expect(try String(contentsOf: #require(r.location).appendingPathComponent(file.lastPathComponent), encoding: .utf8) == "first")
+        #expect(try String(contentsOf: #require(r.location).appendingPathComponent(name), encoding: .utf8) == "first")
     }
 }
