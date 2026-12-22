@@ -83,6 +83,7 @@ public final class Restic: Sendable {
         _ args: [String],
         repo: ResticRepo?,
         workingDirectory: URL? = nil,
+        exactArguments: Bool = false,
         onMessage: (@Sendable (ResticMessage) -> Void)? = nil,
         onStdoutLine: (@Sendable (String) -> Void)? = nil,
         intercept: (@Sendable (String) -> Bool)? = nil
@@ -108,6 +109,7 @@ public final class Restic: Sendable {
             arguments: fullArgs,
             environment: environment(password: repo?.password),
             currentDirectory: workingDirectory,
+            exactArguments: exactArguments,
             onStdoutLine: stdoutHandler,
             onStderrLine: handle
         )
@@ -129,7 +131,10 @@ public final class Restic: Sendable {
         switch e.exit {
         case .success, .warning: return e
         case .cancelled: throw CancellationError()
-        case .failure: throw e.logs.error(exitCode: e.code)
+        case .failure:
+            // A signal before restic is ready for it ends the process with another code.
+            try Task.checkCancellation()
+            throw e.logs.error(exitCode: e.code)
         }
     }
 
@@ -361,9 +366,10 @@ public final class Restic: Sendable {
     }
 
     public func listArchives(repo: ResticRepo, tag: String? = nil, lock: Bool = true) async throws -> [ArchiveInfo] {
-        var args = ["snapshots"] + (lock ? [] : ["--no-lock"])
-        if let tag { args += ["--tag", tag] }
-        let e = try await executeChecked(args, repo: repo)
+        let args = ["snapshots"] + (tag.map { ["--tag", $0] } ?? [])
+        let e = lock
+            ? try await withoutLockIfNeeded { try await self.executeChecked(args + $0, repo: repo) }
+            : try await executeChecked(args + ["--no-lock"], repo: repo)
         struct S: Decodable { var id: String; var short_id: String?; var time: String; var hostname: String? }
         let out = try JSONDecoder().decode([S]?.self, from: e.stdout) ?? []
         return out.compactMap { s in
@@ -385,7 +391,7 @@ public final class Restic: Sendable {
             var mtime: String?
         }
         let decoder = JSONDecoder()
-        _ = try await executeChecked(["ls", snapshot], repo: repo, onStdoutLine: { text in
+        let onLine: @Sendable (String) -> Void = { text in
             guard let l = try? decoder.decode(Line.self, from: Data(text.utf8)),
                   l.struct_type == "node", let path = l.path else { return }
             let type: ArchiveItemType = switch l.type {
@@ -397,21 +403,81 @@ public final class Restic: Sendable {
             handler(ArchiveItem(
                 path: String(path.drop { $0 == "/" }), type: type, size: l.size ?? 0,
                 modified: l.mtime.flatMap(ResticDate.parse)))
-        })
+        }
+        _ = try await withoutLockIfNeeded { try await self.executeChecked(["ls", snapshot] + $0, repo: repo, onStdoutLine: onLine) }
+    }
+
+    /// Escapes the characters that `--include` treats as a pattern, so a path only matches itself.
+    static func escapePattern(_ path: String) -> String {
+        // By scalar: a pattern character with a combining mark is one `Character`.
+        path.unicodeScalars.reduce(into: "") { out, c in
+            if "\\*?[".unicodeScalars.contains(c) { out.unicodeScalars.append("\\") }
+            out.unicodeScalars.append(c)
+        }
+    }
+
+    private func restoreArguments(_ snapshot: String, _ paths: [String], _ destination: URL) -> [String] {
+        ["restore", snapshot, "--target", destination.path] + paths.flatMap { ["--include", "/" + Self.escapePattern($0)] }
+    }
+
+    /// The size of `paths` in a snapshot, without the items that cannot be read. Writes nothing.
+    public func restoreSize(repo: ResticRepo, snapshot: String, paths: [String]) async throws -> Int64 {
+        let summary = SummaryBox()
+        // restic leaves out files that are already at the destination, so it must not exist.
+        let nowhere = URL(fileURLWithPath: "/nine-lives-\(UUID().uuidString)")
+        _ = try await itemErrors(restoreArguments(snapshot, paths, nowhere) + ["--dry-run", "--no-lock"], repo: repo) {
+            if $0.message_type == "summary" { summary.set($0) }
+        }
+        return summary.value?.total_bytes ?? 0
     }
 
     /// Restores `paths` (snapshot paths without a leading slash) below `destination`, keeping their full paths.
+    /// Returns the items that could not be restored completely. restic leaves such files behind with the
+    /// right size but wrong content. Throws when the restore as a whole failed.
     public func restore(
         repo: ResticRepo,
         snapshot: String,
         paths: [String],
-        destination: URL
-    ) async throws -> [String] {
+        destination: URL,
+        progress: @escaping @Sendable (_ done: Int64, _ total: Int64) -> Void = { _, _ in }
+    ) async throws -> [ResticItemError] {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        var args = ["restore", snapshot, "--target", destination.path]
-        for p in paths { args += ["--include", "/" + p] }
-        let e = try await executeChecked(args, repo: repo)
-        return e.logs.collectedWarnings
+        return try await withoutLockIfNeeded { extra in
+            try await self.itemErrors(self.restoreArguments(snapshot, paths, destination) + extra, repo: repo) { m in
+                if m.message_type == "status", let done = m.bytes_restored, let total = m.total_bytes { progress(done, total) }
+            }
+        }
+    }
+
+    /// Runs a restore command. Returns the items that failed, and throws when anything else went wrong.
+    private func itemErrors(
+        _ args: [String], repo: ResticRepo, onMessage: @escaping @Sendable (ResticMessage) -> Void
+    ) async throws -> [ResticItemError] {
+        let failed = ItemErrors()
+        let e = try await execute(args, repo: repo, exactArguments: true, onMessage: { m in
+            if m.message_type == "error" { failed.add(m) }
+            onMessage(m)
+        })
+        switch e.exit {
+        case .success, .warning: return failed.items
+        case .cancelled: throw CancellationError()
+        case .failure:
+            // A signal before restic is ready for it ends the process with another code.
+            try Task.checkCancellation()
+            let error = e.logs.error(exitCode: e.code)
+            // restic goes on after an item fails and ends with "There were N errors".
+            guard e.code == 1, !failed.items.isEmpty, !failed.hasOther,
+                  error.messages.allSatisfy({ $0.contains("There were ") && $0.contains(" errors") }) else { throw error }
+            return failed.items
+        }
+    }
+
+    /// Runs a command that only reads. When its lock file cannot be written, as on a full or read-only disk,
+    /// runs it again without one.
+    private func withoutLockIfNeeded<T>(_ run: (_ extra: [String]) async throws -> T) async throws -> T {
+        do { return try await run([]) } catch let e as ResticError where e.isLockUnwritable {
+            return try await run(["--no-lock"])
+        }
     }
 
     /// Checks repository consistency and reads a share of the stored data, for example `"1%"`.
@@ -441,4 +507,25 @@ final class SummaryBox: @unchecked Sendable {
     private var m: ResticMessage?
     func set(_ v: ResticMessage) { lock.lock(); m = v; lock.unlock() }
     var value: ResticMessage? { lock.lock(); defer { lock.unlock() }; return m }
+}
+
+/// Collects the items restic reports as failed.
+final class ItemErrors: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [ResticItemError] = []
+    private var other = false
+
+    func add(_ m: ResticMessage) {
+        lock.withLock {
+            if let item = m.item, item.hasPrefix("/") {
+                list.append(ResticItemError(path: item, message: m.error?.message ?? m.message ?? "Unknown problem"))
+            } else {
+                other = true
+            }
+        }
+    }
+
+    var items: [ResticItemError] { lock.withLock { list } }
+    /// An error that names no item.
+    var hasOther: Bool { lock.withLock { other } }
 }

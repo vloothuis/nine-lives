@@ -22,12 +22,12 @@ struct RestoreView: View {
     @State private var loading: String?
     @State private var loadedCount = 0
     @State private var error: String?
-    @State private var restored: URL?
     @State private var confirmOriginal = false
 
     private var connectedDisks: [KnownDisk] { c.state.disks.filter { c.isConnected($0) } }
     private var disk: KnownDisk? { connectedDisks.first { $0.id == diskID } ?? connectedDisks.first }
     private var selectedEntries: [CatalogEntry] { entries.filter { selection.contains($0.id) } }
+    private var isRestoring: Bool { if case .restoring = c.activity { true } else { false } }
     private var isSearching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
 
     private struct DiskKey: Equatable {
@@ -71,9 +71,10 @@ struct RestoreView: View {
         .onChange(of: nav.restoreDiskID, takeRequestedDisk)
         .task(id: loadKey) { await load(loadKey) }
         .confirmationDialog("Put the items back where they were?", isPresented: $confirmOriginal) {
-            Button("Replace Current Files", role: .destructive) { restore(.originalLocation) }
+            Button("Keep Both") { restore(.originalLocation(.keepBoth)) }
+            Button("Replace Current Files", role: .destructive) { restore(.originalLocation(.replace)) }
         } message: {
-            Text("Files with the same name are replaced by the backed-up version. This cannot be undone.")
+            Text("Keep Both gives a restored item another name when the current one still exists. Replace moves current files that differ to the Trash. Files that are not in the backup stay. An app or photo library is replaced as a whole.")
         }
     }
 
@@ -123,13 +124,13 @@ struct RestoreView: View {
             if connectedDisks.count > 1 {
                 Picker("Disk", selection: Binding(get: { disk?.id ?? "" }, set: { pick(disk: $0) })) {
                     ForEach(connectedDisks) { Text($0.name).tag($0.id) }
-                }.labelsHidden().frame(width: 150)
+                }.labelsHidden().frame(width: 150).disabled(isRestoring)
             }
             Picker("Backup from", selection: Binding(get: { archive?.id ?? "" }, set: { id in
                 archiveID = id
             })) {
                 ForEach(archives) { Text($0.date.formatted(date: .abbreviated, time: .shortened)).tag($0.id) }
-            }.frame(width: 260)
+            }.frame(width: 260).disabled(isRestoring)
             Divider().frame(height: 18)
             breadcrumb
             Spacer()
@@ -151,9 +152,10 @@ struct RestoreView: View {
 
     private var footer: some View {
         HStack {
-            if let restored {
-                Label("Restored", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                Button("Show in Finder") { revealInFinder(restored) }
+            if case .restoring(let progress) = c.activity {
+                RestoreProgressBar(progress: progress)
+            } else if let outcome = c.lastRestore {
+                RestoreOutcomeView(outcome: outcome)
             } else if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).lineLimit(2)
             } else {
@@ -196,7 +198,6 @@ struct RestoreView: View {
 
     private func reload() {
         guard let catalog else { return }
-        restored = nil
         error = nil
         entries = isSearching ? catalog.search(search.trimmingCharacters(in: .whitespaces)) : catalog.children(of: path)
     }
@@ -217,7 +218,6 @@ struct RestoreView: View {
     /// Reads the archive list when the disks changed, then the chosen backup's contents.
     /// A newer load cancels this one; a cancelled load leaves the state to the newer one.
     private func load(_ key: LoadKey) async {
-        restored = nil
         error = nil
         catalog = nil
         guard let disk else { loading = nil; return }
@@ -268,17 +268,8 @@ struct RestoreView: View {
     private func restore(_ target: RestoreTarget) {
         guard let disk, let archive else { return }
         let items = selectedEntries
-        restored = nil
         error = nil
-        Task {
-            loading = "Restoring \(items.count) item\(items.count == 1 ? "" : "s")…"
-            defer { loading = nil }
-            do {
-                restored = try await c.restore(entries: items, from: archive, disk: disk, target: target)
-            } catch {
-                self.error = error.localizedDescription
-            }
-        }
+        Task { await c.restore(entries: items, from: archive, disk: disk, target: target) }
     }
 }
 

@@ -219,7 +219,8 @@ func fakeVolume(at url: URL, encrypted: Bool) -> VolumeInfo {
 
         let restoreRoot = root.appendingPathComponent("restore")
         let out = try await engine.restore(entries: found, from: archives[0], disk: known, on: volume, target: .folder(restoreRoot))
-        #expect(try String(contentsOf: out.appendingPathComponent("report.txt"), encoding: .utf8) == "report")
+        #expect(out.problems.isEmpty)
+        #expect(try String(contentsOf: #require(out.location).appendingPathComponent("report.txt"), encoding: .utf8) == "report")
 
         let summary = try await engine.verify(disk: known, on: volume, status: { _ in })
         #expect(summary.passed)
@@ -420,7 +421,7 @@ func fakeVolume(at url: URL, encrypted: Bool) -> VolumeInfo {
         let found = catalog.search("hello")
         #expect(found.count == 1)
         let out = try await engine.restore(entries: found, from: archives[0], disk: known, on: nil, target: .folder(root.appendingPathComponent("r")))
-        #expect(try String(contentsOf: out.appendingPathComponent("hello.txt"), encoding: .utf8) == "remote hello")
+        #expect(try String(contentsOf: #require(out.location).appendingPathComponent("hello.txt"), encoding: .utf8) == "remote hello")
         let summary = try await engine.verify(disk: known, on: nil, status: { _ in })
         #expect(summary.passed)
 

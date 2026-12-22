@@ -20,6 +20,22 @@ struct OverviewView: View {
                 if case .working(let text) = c.activity {
                     Card { HStack { ProgressView().controlSize(.small); Text(text) } }
                 }
+                if case .restoring(let progress) = c.activity {
+                    Card {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Restoring files").font(.headline)
+                            RestoreProgressBar(progress: progress)
+                        }
+                    }
+                }
+                if let outcome = c.lastRestore {
+                    Card {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Latest restore").font(.headline)
+                            RestoreOutcomeView(outcome: outcome)
+                        }
+                    }
+                }
                 notes
                 if !c.state.disks.isEmpty { DisksSection() }
             }
