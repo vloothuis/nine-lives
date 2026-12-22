@@ -13,14 +13,15 @@ Restore starts with a date. People often know which file they want, but not when
    through the normal restore. **Show in Backup** opens that backup at the item.
 3. **`nl-engine versions`.** The engine opens the repository once, takes the
    snapshots with the given tag, walks from the root of each
-   snapshot to the path, and prints one JSON line per snapshot:
+   snapshot to the path, and prints one JSON line per snapshot and a `done` line at the end:
    `{"type":"version","snapshot":…,"time":…,"kind":"file|dir|symlink|other","id":…,"size":…,"mtime":…}`.
    `id` is a hash over the content list for a file, the tree ID for a folder and the target for a
    link. A snapshot without the path prints nothing. Trees are read once, because snapshots share
    them. One process is used because one restic process per snapshot would open dozens of ssh
    connections, which some servers treat as an attack.
 4. **Grouping.** The app groups snapshots in a row with the same `kind` and `id`. When a file
-   changed and later changed back, both periods are shown. A folder's ID also changes when only
+   changed and later changed back, both periods are shown. Backups of different Macs in one
+   server folder are grouped apart. A folder's ID also changes when only
    dates or permissions inside it change, so two versions of a folder can hold the same files.
 5. **Without nl-engine** (development builds only) the action is not shown.
 
