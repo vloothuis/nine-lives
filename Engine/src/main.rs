@@ -3,6 +3,7 @@
 //! - `backup` walks the sources completely (a full sweep).
 //! - `splice` reads only changed folders and keeps the rest from the parent snapshot.
 //! - `size` adds up the sizes of the repository's files.
+//! - `versions` lists one item in every snapshot that has it.
 //!
 //! See docs/design/backup-engine.md for the design, the protocol and the threat model.
 
@@ -17,6 +18,7 @@ mod sftp;
 mod splice;
 mod store;
 mod sweep;
+mod versions;
 mod walk;
 
 use std::{
@@ -70,8 +72,8 @@ struct Args {
 
 fn parse_args(raw: Vec<String>) -> Result<Args> {
     let mut it = raw.into_iter();
-    let mut a = Args { command: it.next().context("usage: nl-engine backup|splice|size ...")?, ..Args::default() };
-    if !matches!(a.command.as_str(), "backup" | "splice" | "size") {
+    let mut a = Args { command: it.next().context("usage: nl-engine backup|splice|size|versions ...")?, ..Args::default() };
+    if !matches!(a.command.as_str(), "backup" | "splice" | "size" | "versions") {
         bail!("unknown command {}", a.command);
     }
     while let Some(arg) = it.next() {
@@ -97,6 +99,9 @@ fn parse_args(raw: Vec<String>) -> Result<Args> {
     }
     if a.command == "splice" && (a.parent.is_none() || a.changed.is_none()) {
         bail!("splice needs --parent and --changed");
+    }
+    if a.command == "versions" && a.sources.len() != 1 {
+        bail!("versions needs one path");
     }
     if a.command == "splice" && a.force {
         bail!("--force is only for backup");
@@ -243,6 +248,10 @@ fn run(args: Args) -> Result<()> {
     install_signal_handler()?;
     retry::raise_open_file_limit();
     let out = Out::new(args.command == "backup");
+    if args.command == "versions" {
+        let (repo, _, _) = open(&args, &out, &Arc::new(State::default()))?;
+        return versions::run(&repo, &out, &args.sources[0], &args.tags);
+    }
     let filter = Arc::new(build_filter(&args)?);
     let sources = walk::normalize_sources(&args.sources)?;
     let walker = Walker::new(filter, out.clone(), &sources)?;

@@ -49,6 +49,32 @@ public struct EngineItemError: Codable, Equatable, Sendable {
     }
 }
 
+/// One item as a snapshot holds it.
+public struct SnapshotItem: Equatable, Sendable {
+    public enum Kind: String, Sendable { case file, dir, symlink, other }
+
+    public var snapshotID: String
+    public var kind: Kind
+    /// The same for the same content.
+    public var contentID: String
+    public var size: Int64
+    public var modified: Date?
+
+    public init(snapshotID: String, kind: Kind, contentID: String, size: Int64, modified: Date?) {
+        self.snapshotID = snapshotID
+        self.kind = kind
+        self.contentID = contentID
+        self.size = size
+        self.modified = modified
+    }
+}
+
+public struct ItemVersions: Equatable, Sendable {
+    public var items: [SnapshotItem]
+    /// IDs of snapshots that could not be read.
+    public var unreadable: Set<String>
+}
+
 public struct EngineResult: Sendable {
     public var create: CreateResult
     public var run: EngineRun
@@ -127,6 +153,41 @@ public final class Engine: Sendable {
             throw ResticError(exitCode: result.exitCode == 0 ? 1 : result.exitCode, messages: lines.isEmpty ? ["The backup engine could not measure the backups."] : lines)
         }
         return bytes
+    }
+
+    /// Finds an absolute path in every snapshot with the tag, oldest first. Snapshots without it are left out.
+    /// Changes nothing and takes no lock.
+    public func versions(repo: ResticRepo, path: String, tag: String) async throws -> ItemVersions {
+        struct Out: Decodable {
+            var type: String
+            var snapshot: String?
+            var kind: String?
+            var id: String?
+            var size: Int64?
+            var mtime: String?
+        }
+        let lines = LockedLines(), stderr = LockedLines()
+        var env = ["LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                   "HOME": NSHomeDirectory(), "NL_ENGINE_PASSWORD": repo.password]
+        if let v = ProcessInfo.processInfo.environment["NL_ENGINE_SFTP_TIMEOUT"] { env["NL_ENGINE_SFTP_TIMEOUT"] = v }
+        let result = try await ProcessRunner.run(
+            executable: binary,
+            arguments: ["versions"] + repoArguments(repo) + (cacheDirectory.map { ["--cache-dir", $0.path] } ?? []) + ["--tag", tag, "--", path],
+            environment: env,
+            exactArguments: true,
+            onStdoutLine: { lines.add($0) },
+            onStderrLine: { stderr.add($0) })
+        try Task.checkCancellation()
+        let out = lines.all.split(separator: "\n").compactMap { try? JSONDecoder().decode(Out.self, from: Data($0.utf8)) }
+        guard result.exitCode == 0 || result.exitCode == 3, out.contains(where: { $0.type == "done" }) else {
+            let text = stderr.all.split(separator: "\n").map { $0.replacingOccurrences(of: "nl-engine: ", with: "") }
+            throw ResticError(exitCode: result.exitCode == 0 ? 1 : result.exitCode, messages: text.isEmpty ? ["The backup engine could not list the versions."] : text)
+        }
+        let found = out.compactMap { o -> SnapshotItem? in
+            guard o.type == "version", let snapshot = o.snapshot, let kind = o.kind.flatMap(SnapshotItem.Kind.init), let id = o.id else { return nil }
+            return SnapshotItem(snapshotID: snapshot, kind: kind, contentID: id, size: o.size ?? 0, modified: o.mtime.flatMap(ResticDate.parse))
+        }
+        return ItemVersions(items: found, unreadable: Set(out.filter { $0.type == "unreadable" }.compactMap(\.snapshot)))
     }
 
     static func json(_ strings: [String]) -> String {
