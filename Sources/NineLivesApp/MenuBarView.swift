@@ -35,6 +35,8 @@ struct MenuBarView: View {
                 }
             }
 
+            if case .restoring(let progress) = c.activity { RestoreProgressBar(progress: progress).controlSize(.small) }
+
             if !c.state.disks.isEmpty {
                 Divider()
                 ForEach(c.state.disks) { disk in

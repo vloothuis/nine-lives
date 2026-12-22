@@ -76,6 +76,23 @@ public struct ResticError: LocalizedError, Sendable {
     public var isLockProblem: Bool { exitCode == 11 }
     public var isRepositoryMissing: Bool { exitCode == 10 }
     public var isOutOfSpace: Bool { mentions(["no space left"]) }
+    /// The lock file could not be written, for example on a full or read-only disk.
+    var isLockUnwritable: Bool { mentions(["unable to create lock"]) && !isLockProblem }
+}
+
+/// An item restic could not restore completely.
+public struct ResticItemError: Sendable, Equatable {
+    /// The path in the backup, with a leading slash.
+    public var path: String
+    public var message: String
+
+    public init(path: String, message: String) {
+        self.path = path
+        self.message = message
+    }
+
+    /// The content was restored, but an extended attribute was not.
+    public var isAttributeOnly: Bool { message.contains("xattr.") }
 }
 
 /// Classification of restic's exit codes.
@@ -117,6 +134,9 @@ struct ResticMessage: Decodable {
     var total_files_processed: Int64?
     var total_bytes_processed: Int64?
     var total_duration: Double?
+    // restore
+    var total_bytes: Int64?
+    var bytes_restored: Int64?
 
     static func parse(_ line: String) -> ResticMessage? {
         guard line.first == "{", let data = line.data(using: .utf8) else { return nil }

@@ -36,6 +36,7 @@ public enum Activity: Equatable, Sendable {
     case backingUp(diskID: String, ProgressInfo)
     case verifying(diskID: String, String)
     case working(String)
+    case restoring(RestoreProgress)
 
     public var isIdle: Bool { self == .idle }
 }
@@ -141,6 +142,8 @@ public final class BackupCoordinator {
     public func start() {
         guard !started else { return }
         started = true
+        let record = store.restoreRecordURL
+        Task.detached(priority: .utility) { RestoreStaging.removeLeftover(record: record) }
         monitor.onMount = { [weak self] volume in self?.handleMount(volume) }
         monitor.start()
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -198,7 +201,8 @@ public final class BackupCoordinator {
             restic: Restic(binary: bin, cacheDirectory: store.cacheDirectory, ssh: sshKeys.options),
             engine: nl,
             secrets: secrets,
-            catalogs: CatalogStore(directory: store.catalogDirectory))
+            catalogs: CatalogStore(directory: store.catalogDirectory),
+            restoreRecord: store.restoreRecordURL)
     }
 
     public var engineAvailable: Bool { engine != nil }
@@ -808,12 +812,30 @@ public final class BackupCoordinator {
         }
     }
 
+    /// Restores the entries. `cancelCurrent` stops it until the items start to move into place.
     @discardableResult
-    public func restore(entries: [CatalogEntry], from archive: ArchiveInfo, disk: KnownDisk, target: RestoreTarget) async throws -> URL {
+    public func restore(entries: [CatalogEntry], from archive: ArchiveInfo, disk: KnownDisk, target: RestoreTarget) async throws -> RestoreResult {
         let v = try access(to: disk)
-        return try await exclusive("Restoring…") {
-            try await $0.restore(entries: entries, from: archive, disk: disk, on: v, target: target)
+        guard let engine else { throw EngineError.engineMissing }
+        guard activity.isIdle else { throw EngineError.busy }
+        activity = .restoring(RestoreProgress())
+        beginKeepAwake("Restoring")
+        let work = Task.detached(priority: .userInitiated) {
+            try await engine.restore(entries: entries, from: archive, disk: disk, on: v, target: target) { [weak self] p in
+                Task { @MainActor in
+                    // A late progress line must not bring back an activity that ended or an earlier step.
+                    guard case .restoring(let now) = self?.activity, !now.placing || p.placing else { return }
+                    self?.activity = .restoring(p)
+                }
+            }
         }
+        currentTask = Task { await withTaskCancellationHandler { _ = await work.result } onCancel: { work.cancel() } }
+        defer {
+            endKeepAwake()
+            activity = .idle
+            currentTask = nil
+        }
+        return try await work.value
     }
 
     // MARK: - Status
@@ -846,6 +868,7 @@ public final class BackupCoordinator {
         case .backingUp: return .running("Backing up…")
         case .verifying: return .running("Checking backups…")
         case .working(let t): return .running(t)
+        case .restoring: return .running("Restoring…")
         case .idle: break
         }
         if fullDiskAccessLost { return .warning("Full Disk Access is off") }

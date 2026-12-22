@@ -20,6 +20,14 @@ struct OverviewView: View {
                 if case .working(let text) = c.activity {
                     Card { HStack { ProgressView().controlSize(.small); Text(text) } }
                 }
+                if case .restoring(let progress) = c.activity {
+                    Card {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Restoring files").font(.headline)
+                            RestoreProgressBar(progress: progress)
+                        }
+                    }
+                }
                 notes
                 if !c.state.disks.isEmpty { DisksSection() }
             }

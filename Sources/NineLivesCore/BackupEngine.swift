@@ -23,6 +23,8 @@ public enum EngineError: LocalizedError, Equatable {
     case backupsChanged(String)
     case noRoomToCleanUp(String)
     case spaceNotFreed(String)
+    case nothingToRestore
+    case noRoomToRestore(Int64)
 
     public var errorDescription: String? {
         switch self {
@@ -49,6 +51,9 @@ public enum EngineError: LocalizedError, Equatable {
             return "The backups on \(n) changed since this list was made. Nothing was removed. Open Free Up Space again."
         case .spaceNotFreed(let n):
             return "Old backups were removed from \(n), but there was too little room to free their space. Delete about 200 MB of other files on it, then open Free Up Space again."
+        case .nothingToRestore: return "There is nothing to restore."
+        case .noRoomToRestore(let bytes):
+            return "The items need \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)), and the disk they go to does not have that much free space."
         case .noRoomToCleanUp(let n):
             return "\(n) is completely full, so not even old backups can be removed. Delete a few megabytes of other files on it, then try again."
         }
@@ -100,13 +105,6 @@ public struct MigrationResult: Sendable {
     public var warning: String?
 }
 
-public enum RestoreTarget: Sendable {
-    /// Put restored items in a new folder inside this directory.
-    case folder(URL)
-    /// Put items back where they came from, replacing what is there.
-    case originalLocation
-}
-
 /// Runs the backup, verification and restore workflows for one disk. Holds no mutable state.
 public final class BackupEngine: Sendable {
     public let restic: Restic
@@ -116,19 +114,22 @@ public final class BackupEngine: Sendable {
     public let catalogs: CatalogStore
     /// Free space on a disk now. Tests replace it.
     let freeSpace: @Sendable (VolumeInfo) -> Int64
+    /// Holds the path of the temporary folder while a restore runs.
+    let restoreRecord: URL?
 
     public static let tag = "ninelives"
     static let minimumFreeSpace: Int64 = 200_000_000
     /// Suffix of the folder that holds the new backups while the old borg backups still exist.
     static let migrationSuffix = "-restic"
 
-    public init(restic: Restic, engine: Engine? = nil, secrets: SecretStore, catalogs: CatalogStore,
+    public init(restic: Restic, engine: Engine? = nil, secrets: SecretStore, catalogs: CatalogStore, restoreRecord: URL? = nil,
                 freeSpace: @escaping @Sendable (VolumeInfo) -> Int64 = { VolumeInspector.usableSpace(at: $0.url) ?? $0.availableCapacity }) {
         self.restic = restic
         self.engine = engine
         self.secrets = secrets
         self.catalogs = catalogs
         self.freeSpace = freeSpace
+        self.restoreRecord = restoreRecord
     }
 
     // MARK: - Repository access
@@ -706,39 +707,71 @@ public final class BackupEngine: Sendable {
         return try await catalogs.catalog(for: archive, restic: restic, repo: repo, progress: progress)
     }
 
+    /// Restores into a temporary folder first and moves the items into place when that is done. Stopping or
+    /// failing before then changes nothing at the destination.
     @discardableResult
     public func restore(
-        entries: [CatalogEntry], from archive: ArchiveInfo, disk: KnownDisk, on volume: VolumeInfo?, target: RestoreTarget
-    ) async throws -> URL {
+        entries: [CatalogEntry], from archive: ArchiveInfo, disk: KnownDisk, on volume: VolumeInfo?, target: RestoreTarget,
+        progress: @escaping @Sendable (RestoreProgress) -> Void = { _ in }
+    ) async throws -> RestoreResult {
         let repo = try repo(for: disk, on: volume)
-        switch target {
-        case .originalLocation:
-            _ = try await restic.restore(
-                repo: repo, snapshot: archive.id, paths: entries.map(\.path), destination: URL(fileURLWithPath: "/"))
-            return URL(fileURLWithPath: entries.first?.originalPath ?? "/")
-        case .folder(let parent):
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.dateFormat = "yyyy-MM-dd HH.mm"
-            let base = parent.appendingPathComponent("Restored from backup \(f.string(from: archive.date))", isDirectory: true)
-            let fm = FileManager.default
-            // restic keeps full paths, so restore into a hidden staging folder and move each item up.
-            let staging = base.appendingPathComponent(".nine-lives-restore-\(UUID().uuidString)", isDirectory: true)
-            defer { try? fm.removeItem(at: staging) }
-            _ = try await restic.restore(repo: repo, snapshot: archive.id, paths: entries.map(\.path), destination: staging)
-            for entry in entries {
-                let source = staging.appendingPathComponent(entry.path)
-                guard fm.fileExists(atPath: source.path) else { continue }
-                var dest = base.appendingPathComponent(entry.name)
-                var n = 2
-                while fm.fileExists(atPath: dest.path) {
-                    dest = base.appendingPathComponent("\(entry.name) \(n)")
-                    n += 1
-                }
-                try fm.moveItem(at: source, to: dest)
-            }
-            return base
+        let entries = Self.withoutNested(entries).filter { RestorePlacer.isSafe($0.path) }
+        guard !entries.isEmpty else { throw EngineError.nothingToRestore }
+        let paths = entries.map(\.path)
+        // The volumes the items end up on. The first one holds the temporary folder.
+        let places: [URL] = switch target {
+        case .folder(let parent): [Self.existingFolder(above: parent.path + "/item")]
+        case .originalLocation: entries.map { Self.existingFolder(above: $0.originalPath) }
         }
+        var state = RestoreProgress()
+        state.bytesTotal = try await restic.restoreSize(repo: repo, snapshot: archive.id, paths: paths, destination: places[0])
+        progress(state)
+        for place in Set(places) where (VolumeInspector.usableSpace(at: place) ?? 0) < state.bytesTotal + Self.minimumFreeSpace {
+            throw EngineError.noRoomToRestore(state.bytesTotal)
+        }
+
+        let staging = try RestoreStaging(near: places[0], record: restoreRecord)
+        defer { staging.remove() }
+        let failed = try await restic.restore(repo: repo, snapshot: archive.id, paths: paths, destination: staging.url) { done, total in
+            var p = RestoreProgress()
+            p.bytesDone = done
+            p.bytesTotal = total
+            progress(p)
+        }
+        try Task.checkCancellation()
+        state.placing = true
+        progress(state)
+        let placer = RestorePlacer(staging: staging.url, archiveDate: archive.date)
+        placer.prepare(failed: failed)
+        for entry in entries {
+            switch target {
+            case .folder(let parent):
+                placer.place(entry, in: parent.appendingPathComponent("Restored from backup \(RestorePlacer.stamp(archive.date))", isDirectory: true))
+            case .originalLocation(.keepBoth): placer.placeKeepingBoth(entry)
+            case .originalLocation(.replace): placer.placeReplacing(entry)
+            }
+        }
+        placer.finish()
+        return placer.result
+    }
+
+    /// Leaves out items inside another chosen folder.
+    static func withoutNested(_ entries: [CatalogEntry]) -> [CatalogEntry] {
+        let chosen = Set(entries.map(\.path))
+        return entries.filter { e in
+            var p = (e.path as NSString).deletingLastPathComponent
+            while !p.isEmpty {
+                if chosen.contains(p) { return false }
+                p = (p as NSString).deletingLastPathComponent
+            }
+            return true
+        }
+    }
+
+    static func existingFolder(above path: String) -> URL {
+        var p = (path as NSString).deletingLastPathComponent
+        while p != "/", !p.isEmpty, !FileManager.default.fileExists(atPath: p) { p = (p as NSString).deletingLastPathComponent }
+        return URL(fileURLWithPath: p.isEmpty ? "/" : p, isDirectory: true)
     }
 
     // MARK: - Verification
@@ -774,11 +807,12 @@ public final class BackupEngine: Sendable {
                 status("Restoring \(sample.count) test files…")
                 let temp = FileManager.default.temporaryDirectory.appendingPathComponent("NineLives-verify-\(UUID().uuidString)")
                 defer { try? FileManager.default.removeItem(at: temp) }
-                _ = try await restic.restore(repo: repo, snapshot: latest.id, paths: sample.map(\.path), destination: temp)
+                let failed = try await restic.restore(repo: repo, snapshot: latest.id, paths: sample.map(\.path), destination: temp)
+                let bad = Set(failed.filter { !$0.isAttributeOnly }.map { String($0.path.drop { $0 == "/" }) })
                 for entry in sample {
                     let file = temp.appendingPathComponent(entry.path)
                     let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? nil
-                    if size == entry.size {
+                    if size == entry.size, !bad.contains(entry.path) {
                         restored += 1
                     } else {
                         problems.append("Could not restore \((entry.path as NSString).lastPathComponent) correctly.")

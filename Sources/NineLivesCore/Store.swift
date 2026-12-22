@@ -43,6 +43,8 @@ public final class StateStore: @unchecked Sendable {
         }
     }
 
+    /// Names the temporary folder of a restore while it runs.
+    public var restoreRecordURL: URL { directory.appendingPathComponent("restoring.txt") }
     public var cacheDirectory: URL { directory.appendingPathComponent("Restic", isDirectory: true) }
     /// Working files of the borg versions. Removed on start.
     public var legacyBorgDirectory: URL { directory.appendingPathComponent("Borg", isDirectory: true) }
