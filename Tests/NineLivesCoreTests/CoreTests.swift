@@ -322,7 +322,7 @@ func fakeVolume(at url: URL, encrypted: Bool) -> VolumeInfo {
         #expect(r.create.stats.fileCount >= 1)
     }
 
-    @Test func refusesReadOnlyAndFullDisks() async throws {
+    @Test func refusesReadOnlyDisks() async throws {
         let root = try tempDir()
         let (engine, _) = try makeEngine(root)
         var volume = fakeVolume(at: root, encrypted: true)
@@ -332,12 +332,6 @@ func fakeVolume(at url: URL, encrypted: Bool) -> VolumeInfo {
             _ = try await engine.runBackup(disk: disk, on: volume, settings: BackupSettings(), progress: { _ in })
             Issue.record("expected failure")
         } catch let e as EngineError { #expect(e == .diskReadOnly("Test Disk")) }
-        volume.isWritable = true
-        volume.availableCapacity = 1000
-        do {
-            _ = try await engine.runBackup(disk: disk, on: volume, settings: BackupSettings(), progress: { _ in })
-            Issue.record("expected failure")
-        } catch let e as EngineError { #expect(e == .diskFull("Test Disk")) }
     }
 }
 

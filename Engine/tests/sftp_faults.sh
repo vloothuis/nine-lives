@@ -1,7 +1,7 @@
 #!/bin/bash
 # The engine over SFTP when the connection drops during an upload, and when the server stops
 # answering. Either way the run must fail, save no snapshot and leave no file under a final name that
-# is incomplete. Needs restic on PATH.
+# is incomplete. A full disk on the server must be named as such. Needs restic on PATH.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -36,5 +36,19 @@ restic -r "$repo" check -q --read-data && echo "ok    restic check --read-data" 
 "$bin" backup --ssh-json '["/usr/libexec/sftp-server"]' --repo "$repo" --host h --force "$src" | grep -q '"type":"summary"' \
   && echo "ok    a later run succeeds" || { echo "FAIL  later run"; fail=1; }
 restic -r "$repo" check -q --read-data && echo "ok    restic check --read-data after the later run" || fail=1
+
+# A full disk on the server.
+hdiutil create -quiet -size 40m -fs APFS -volname NLFull "$work/full.dmg"
+mkdir "$work/full"
+hdiutil attach -quiet -nobrowse -mountpoint "$work/full" "$work/full.dmg"
+trap 'hdiutil detach -quiet -force "$work/full" 2>/dev/null || true' EXIT
+restic -r "$work/full/repo" init -q
+rc=0; "$bin" backup --ssh-json '["/usr/libexec/sftp-server"]' --repo "$work/full/repo" --host h --force "$src" > "$work/out-full" 2> "$work/err-full" || rc=$?
+if [ "$rc" = 1 ] && grep -q 'no space left on device' "$work/err-full"; then
+  echo "ok    a full disk is reported as full"
+else
+  echo "FAIL  full disk: exit code $rc"; cat "$work/err-full"; fail=1
+fi
+hdiutil detach -quiet -force "$work/full"
 [ "$fail" = 0 ] && rm -rf "$work"
 exit "$fail"

@@ -7,6 +7,7 @@ struct DisksSection: View {
     @State private var forgetting: KnownDisk?
     @State private var showingPassphrase: KnownDisk?
     @State private var ejectError: String?
+    @State private var freeing: KnownDisk?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -19,6 +20,7 @@ struct DisksSection: View {
             }
         }
         .sheet(item: $showingPassphrase) { disk in PassphraseSheet(disk: disk) }
+        .sheet(item: $freeing) { disk in FreeSpaceSheet(disk: disk) }
         .confirmationDialog("Forget \(forgetting?.name ?? "disk")?", isPresented: Binding(
             get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }), presenting: forgetting) { disk in
             Button("Forget Disk", role: .destructive) { c.forgetDisk(disk.id) }
@@ -72,6 +74,15 @@ struct DisksSection: View {
                 }
                 .font(.callout)
                 .padding(.leading, 44)
+                if connected, c.isFull(disk) {
+                    HStack {
+                        Label("\(disk.name) is full, so new backups stop.", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Button("Free Up Space…") { freeing = disk }.disabled(!c.activity.isIdle || !c.engineAvailable)
+                    }
+                    .font(.callout)
+                    .padding(.leading, 44)
+                }
                 if let v = disk.lastVerification, !v.passed {
                     ForEach(Array(v.problems.enumerated()), id: \.offset) { _, p in
                         Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
@@ -86,6 +97,8 @@ struct DisksSection: View {
         Menu("Options for \(disk.name)", systemImage: "gearshape") {
             Button("Check Backups") { c.startVerification(diskID: disk.id, byUser: true) }
                 .disabled(!connected || !c.activity.isIdle)
+            Button("Free Up Space…") { freeing = disk }
+                .disabled(!connected || !c.activity.isIdle || disk.needsMigration)
             if connected, !disk.isRemote {
                 Button("Eject") {
                     do { try c.eject(disk) } catch { ejectError = error.localizedDescription }

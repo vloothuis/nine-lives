@@ -6,8 +6,14 @@ public enum Policy {
     /// Minutes to wait after a failed scheduled attempt before trying again.
     public static let retryAfterFailureMinutes = 15
 
-    public static func isBackupDue(lastBackup: Date?, now: Date, intervalMinutes: Int, lastFailure: Date? = nil) -> Bool {
-        if let failure = lastFailure, now.timeIntervalSince(failure) < TimeInterval(retryAfterFailureMinutes * 60) {
+    /// Minutes to wait when the location was full. Each attempt can fill it up again.
+    public static let retryWhenFullMinutes = 1440
+
+    public static func isBackupDue(
+        lastBackup: Date?, now: Date, intervalMinutes: Int, lastFailure: Date? = nil, outOfSpace: Bool = false
+    ) -> Bool {
+        let wait = outOfSpace ? retryWhenFullMinutes : retryAfterFailureMinutes
+        if let failure = lastFailure, now.timeIntervalSince(failure) < TimeInterval(wait * 60) {
             return false
         }
         guard let last = lastBackup else { return true }

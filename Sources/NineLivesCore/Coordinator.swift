@@ -209,7 +209,12 @@ public final class BackupCoordinator {
 
     public func updateSettings(_ change: (inout BackupSettings) -> Void) {
         let oldPath = state.settings.enginePathOverride
+        let oldRetention = state.settings.retention
         change(&state.settings)
+        if state.settings.retention != oldRetention {
+            // The new history setting may make room, so a full disk is tried again soon.
+            for i in state.disks.indices where state.disks[i].outOfSpace == true { state.disks[i].lastFailure = nil }
+        }
         if state.settings.enginePathOverride != oldPath { rebuildEngine() }
         save()
     }
@@ -255,6 +260,19 @@ public final class BackupCoordinator {
     }
 
     /// A disk is connected when it is mounted. A server counts as connected when the Mac is online.
+    /// The last backup found the location full, and no room was made since.
+    public func isFull(_ disk: KnownDisk) -> Bool {
+        guard disk.outOfSpace == true else { return false }
+        return freeSpace(disk).map { $0 < BackupEngine.comfortableSpace } ?? true
+    }
+
+    /// Whether the next backup can start. Nil when unknown, as for a server.
+    public func hasRoom(_ disk: KnownDisk) -> Bool? { freeSpace(disk).map { $0 > BackupEngine.minimumFreeSpace } }
+
+    private func freeSpace(_ disk: KnownDisk) -> Int64? {
+        disk.isRemote ? nil : connectedVolume(for: disk).flatMap { VolumeInspector.usableSpace(at: $0.url) }
+    }
+
     public func isConnected(_ disk: KnownDisk) -> Bool {
         disk.isRemote ? networkAvailable : connectedVolume(for: disk) != nil
     }
@@ -384,7 +402,7 @@ public final class BackupCoordinator {
                                    pauseOnLowBattery: state.settings.pauseOnLowBattery) else { return }
         for disk in state.disks where isConnected(disk) && mayRunScheduled(disk) && state.settings.intervalMinutes > 0 {
             if Policy.isBackupDue(lastBackup: disk.lastBackup, now: now, intervalMinutes: state.settings.intervalMinutes,
-                                  lastFailure: disk.lastFailure) {
+                                  lastFailure: disk.lastFailure, outOfSpace: isFull(disk)) {
                 if disk.isRemote {
                     probeThenRun(disk) { $0.startBackup(diskID: disk.id, trigger: .scheduled) }
                     continue
@@ -562,6 +580,7 @@ public final class BackupCoordinator {
                 $0.storedSize = result.storedSize ?? $0.storedSize
                 $0.repositoryID = $0.repositoryID ?? result.repositoryID
                 $0.lastFailure = nil
+                $0.outOfSpace = nil
                 $0.incremental = result.incremental
                 if let volume {
                     $0.capacity = volume.totalCapacity
@@ -589,7 +608,12 @@ public final class BackupCoordinator {
                 record.outcome = .failed
                 record.messages = [Self.friendly(error)]
                 record.details = Self.details(error)
-                if trigger == .scheduled { updateDisk(disk.id) { $0.lastFailure = Date() } }
+                // "No space left" can also be about the Mac's own disk.
+                let full = Self.isOutOfSpace(error) && (error is EngineError || (freeSpace(disk) ?? 0) < BackupEngine.comfortableSpace)
+                updateDisk(disk.id) {
+                    if full { $0.outOfSpace = true }
+                    if full || trigger == .scheduled { $0.lastFailure = Date() }
+                }
             }
         }
 
@@ -739,6 +763,27 @@ public final class BackupCoordinator {
         } }
     }
 
+    // MARK: - Free up space
+
+    /// What can be removed from a full disk or server. Changes nothing.
+    public func cleanUpPlan(for disk: KnownDisk) async throws -> CleanUpPlan {
+        let v = try access(to: disk)
+        let settings = state.settings
+        return try await exclusive("Looking for old backups…") { try await $0.cleanUpPlan(disk: disk, on: v, settings: settings) }
+    }
+
+    /// Removes the backups in the choice. This cannot be undone.
+    public func cleanUp(_ choice: CleanUpChoice, on disk: KnownDisk) async throws {
+        let v = try access(to: disk)
+        let stored = try await exclusive("Removing old backups…") { try await $0.cleanUp(choice, disk: disk, on: v) }
+        updateDisk(disk.id) {
+            $0.storedSize = stored ?? $0.storedSize
+            $0.outOfSpace = nil
+            $0.lastFailure = nil
+        }
+        await monitor.refresh(announce: false)
+    }
+
     // MARK: - Restore support
 
     private func exclusive<T>(_ description: String, _ work: (BackupEngine) async throws -> T) async throws -> T {
@@ -840,6 +885,13 @@ public final class BackupCoordinator {
     nonisolated static func isConnectionLost(_ error: Error) -> Bool {
         if case EngineError.serverUnreachable = error { return true }
         return (error as? ResticError)?.isConnectionLost == true
+    }
+
+    nonisolated static func isOutOfSpace(_ error: Error) -> Bool {
+        switch error {
+        case EngineError.diskFull, EngineError.noRoomToCleanUp, EngineError.spaceNotFreed: true
+        default: (error as? ResticError)?.isOutOfSpace == true
+        }
     }
 
     static func friendly(_ error: Error) -> String {

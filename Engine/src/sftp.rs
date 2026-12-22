@@ -68,6 +68,10 @@ mod msg {
 const OK: u32 = 0;
 const EOF: u32 = 1;
 const NO_SUCH_FILE: u32 = 2;
+const FAILURE: u32 = 4;
+
+/// Below this much free space, a failed write on the server is reported as a full disk.
+const FULL_BELOW: u64 = 32 << 20;
 
 const READ: u32 = 0x01;
 const WRITE: u32 = 0x02;
@@ -412,6 +416,7 @@ pub struct Sftp {
     root: String,
     posix_rename: bool,
     fsync: bool,
+    statvfs: bool,
     read_chunk: u32,
     write_chunk: u32,
     tmp_counter: AtomicU32,
@@ -442,6 +447,7 @@ impl Sftp {
             root: repo.trim_end_matches('/').to_string(),
             posix_rename: ext.contains_key("posix-rename@openssh.com"),
             fsync: ext.contains_key("fsync@openssh.com"),
+            statvfs: ext.contains_key("statvfs@openssh.com"),
             read_chunk: DEFAULT_CHUNK,
             write_chunk: DEFAULT_CHUNK,
             tmp_counter: AtomicU32::new(0),
@@ -572,9 +578,36 @@ impl Sftp {
         Ok(data)
     }
 
+    /// Free bytes on the disk that holds the repository, when the server can tell.
+    fn free_space(&self) -> Option<u64> {
+        if !self.statvfs {
+            return None;
+        }
+        let ask = || -> Result<u64> {
+            let mut p = self.conn.call(msg::EXTENDED, Req::default().str("statvfs@openssh.com").str(&self.root))?.expect(msg::EXTENDED_REPLY)?;
+            let (_block, fragment, _total, _free, available) = (p.u64()?, p.u64()?, p.u64()?, p.u64()?, p.u64()?);
+            Ok(available.saturating_mul(fragment))
+        };
+        ask().ok()
+    }
+
+    /// SFTP has no status for a full disk; servers answer with a general failure. Looks at the free
+    /// space to tell them apart. `size` is what was being written.
+    fn explain_write(&self, e: anyhow::Error, size: u64) -> anyhow::Error {
+        if is_status(&e, FAILURE) && self.free_space().is_some_and(|f| f < FULL_BELOW.saturating_add(size)) {
+            return e.context("no space left on device");
+        }
+        e
+    }
+
     /// Writes a file under a temporary name in the same folder, then renames it, so a file only has
     /// its final name once it is complete. Creates missing folders.
     fn write_atomic(&self, rel: &str, parts: &[Bytes]) -> Result<()> {
+        let size = parts.iter().map(|p| p.len() as u64).sum();
+        self.write_atomic_raw(rel, parts).map_err(|e| self.explain_write(e, size))
+    }
+
+    fn write_atomic_raw(&self, rel: &str, parts: &[Bytes]) -> Result<()> {
         let path = self.full(rel);
         let tmp = format!("{path}-tmp-{}-{}", std::process::id(), self.tmp_counter.fetch_add(1, Ordering::Relaxed));
         let perm = || Req::default().u32(ATTR_PERMISSIONS).u32(0o600);

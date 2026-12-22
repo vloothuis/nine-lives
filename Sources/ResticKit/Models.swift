@@ -125,10 +125,13 @@ public struct ArchiveInfo: Identifiable, Equatable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var date: Date
-    public init(id: String, name: String, date: Date) {
+    /// The Mac that made it.
+    public var host: String?
+    public init(id: String, name: String, date: Date, host: String? = nil) {
         self.id = id
         self.name = name
         self.date = date
+        self.host = host
     }
 }
 
