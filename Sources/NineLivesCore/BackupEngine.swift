@@ -762,7 +762,7 @@ public final class BackupEngine: Sendable {
         let chosen = Set(entries.map(\.path))
         return entries.filter { e in
             var p = (e.path as NSString).deletingLastPathComponent
-            while !p.isEmpty {
+            while !p.isEmpty, p != "/" {
                 if chosen.contains(p) { return false }
                 p = (p as NSString).deletingLastPathComponent
             }

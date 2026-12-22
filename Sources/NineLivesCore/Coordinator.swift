@@ -820,8 +820,8 @@ public final class BackupCoordinator {
     /// Restores the entries and puts the outcome in `lastRestore`. `cancelCurrent` stops it until the items
     /// start to move into place.
     public func restore(entries: [CatalogEntry], from archive: ArchiveInfo, disk: KnownDisk, target: RestoreTarget) async {
-        // A restore that is refused must not hide the outcome of the one that runs.
-        guard activity.isIdle else { return }
+        // Another restore that runs will report its own outcome. Any other activity gives a busy error below.
+        if case .restoring = activity { return }
         lastRestore = nil
         do {
             lastRestore = .finished(try await runRestore(entries: entries, from: archive, disk: disk, target: target))

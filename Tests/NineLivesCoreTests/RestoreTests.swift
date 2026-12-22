@@ -270,6 +270,8 @@ import Testing
     @Test func hardLinksAndPackagesWithDamageStayAsTheyAre() async throws {
         let f = try await Fixture()
         try f.write("Lib.app/Contents/Info.plist", "old")
+        // The backup has the composed form of this name, and the damage is reported in that form.
+        #expect(RestorePlacer.damageMatches("a/caf\u{E9}.app/x", item: "a/cafe\u{301}.app"))
         try Data((0..<3_000_000).map { _ in UInt8.random(in: 0...255) }).write(to: f.live.appendingPathComponent("Lib.app/Contents/data"))
         try f.fm.linkItem(atPath: f.live.path + "/Lib.app/Contents/data", toPath: f.live.path + "/xattr.bin")
         try f.fm.linkItem(atPath: f.live.path + "/xattr.bin", toPath: f.live.path + "/zlink.bin")
@@ -309,6 +311,8 @@ import Testing
         #expect(all.problems.map(\.path) == [f.entry("thing").path] && all.replaced == 0 && f.read("thing/inside") == "kept")
         let one = try await f.place(archive, [f.entry("thing")], .replace)
         #expect(one.location == nil && one.problems.count == 1, "nothing was restored, so nothing is shown")
+        chmod(f.live.path + "/Same.app/Contents/x", 0o600)
+        #expect(try await f.place(archive, [f.entry("Same.app", directory: true)], .replace).replaced == 1, "permissions count in a package")
     }
 
     @Test func resourceForksCount() async throws {
@@ -393,6 +397,7 @@ import Testing
     @Test func nestedChoicesAreRestoredOnce() {
         let e = { (p: String) in CatalogEntry(path: p, name: (p as NSString).lastPathComponent, isDirectory: true, isSymlink: false, size: 0, modified: nil) }
         #expect(BackupEngine.withoutNested([e("a/b/c"), e("a"), e("ab"), e("x/y")]).map(\.path) == ["a", "ab", "x/y"])
+        #expect(BackupEngine.withoutNested([e("/\u{301}x")]).count == 1, "ends at the top")
     }
 
     @Test func longNamesStayWithinTheLimit() {

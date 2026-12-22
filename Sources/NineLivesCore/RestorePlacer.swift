@@ -131,8 +131,12 @@ final class RestorePlacer {
     }
 
     /// True when `path` or something in it is damaged.
-    private func hasDamage(_ path: String) -> Bool {
-        damaged.contains { $0.utf8.elementsEqual(path.utf8) || $0.utf8.starts(with: (path + "/").utf8) }
+    private func hasDamage(_ path: String) -> Bool { damaged.contains { Self.damageMatches($0, item: path) } }
+
+    static func damageMatches(_ damaged: String, item: String) -> Bool {
+        // HFS+ lists accented names in another form than the backup may have.
+        let d = damaged.precomposedStringWithCanonicalMapping, item = item.precomposedStringWithCanonicalMapping
+        return d.utf8.elementsEqual(item.utf8) || d.utf8.starts(with: (item + "/").utf8)
     }
 
     private func unlock(_ root: String) {
@@ -291,18 +295,29 @@ final class RestorePlacer {
 
     private func isSame(_ a: String, _ x: stat, _ b: String, _ y: stat) -> Bool {
         if x.isFile, y.isFile {
-            // The resource fork is not part of the size or of what `contentsEqual` compares.
-            let fork = "/..namedfork/rsrc"
-            let forks = (Self.info(a + fork)?.st_size ?? 0, Self.info(b + fork)?.st_size ?? 0)
-            return x.st_size == y.st_size && forks.0 == forks.1 && fm.contentsEqual(atPath: a, andPath: b)
-                && (forks.0 == 0 || fm.contentsEqual(atPath: a + fork, andPath: b + fork))
+            return x.st_size == y.st_size && Self.sameFork(a, b) && fm.contentsEqual(atPath: a, andPath: b)
         }
         if x.isLink, y.isLink {
             let t = try? fm.destinationOfSymbolicLink(atPath: a)
             return t != nil && t == (try? fm.destinationOfSymbolicLink(atPath: b))
         }
         // Only packages get here.
-        return x.isFolder && y.isFolder && fm.contentsEqual(atPath: a, andPath: b)
+        guard x.isFolder, y.isFolder, fm.contentsEqual(atPath: a, andPath: b) else { return false }
+        // An app without the right permissions does not start. `contentsEqual` does not look at them.
+        var same = true
+        forEachItem(in: a) { path, s in
+            guard same, s.isFile else { return }
+            let other = b + path.dropFirst(a.count)
+            same = Self.info(other)?.st_mode == s.st_mode && Self.sameFork(path, other)
+        }
+        return same
+    }
+
+    /// Compares resource forks, which are not part of a file's size or of what `contentsEqual` compares.
+    private static func sameFork(_ a: String, _ b: String) -> Bool {
+        let a = a + "/..namedfork/rsrc", b = b + "/..namedfork/rsrc"
+        let size = info(a)?.st_size ?? 0
+        return size == info(b)?.st_size ?? 0 && (size == 0 || FileManager.default.contentsEqual(atPath: a, andPath: b))
     }
 
     /// Moves a current item to the folder for replaced files on the same volume, with its full path.
