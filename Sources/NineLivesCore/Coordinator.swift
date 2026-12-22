@@ -55,6 +55,8 @@ public enum OverallStatus: Equatable, Sendable {
 public final class BackupCoordinator {
     public private(set) var state: AppState
     public private(set) var activity: Activity = .idle
+    /// How the latest restore ended, until the user dismisses it. The restore window may be closed by then.
+    public private(set) var lastRestore: RestoreOutcome?
     public let monitor = DiskMonitor()
     public private(set) var engine: BackupEngine?
     /// True when the Mac has a usable network connection.
@@ -81,6 +83,7 @@ public final class BackupCoordinator {
     @ObservationIgnored private var backupPriority: ProcessPriority?
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var leftoverRemoval: Task<Void, Never>?
     @ObservationIgnored private var sleepActivity: NSObjectProtocol?
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var probing = false
@@ -143,7 +146,7 @@ public final class BackupCoordinator {
         guard !started else { return }
         started = true
         let record = store.restoreRecordURL
-        Task.detached(priority: .utility) { RestoreStaging.removeLeftover(record: record) }
+        leftoverRemoval = Task.detached(priority: .utility) { RestoreStaging.removeLeftovers(record: record) }
         monitor.onMount = { [weak self] volume in self?.handleMount(volume) }
         monitor.start()
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -812,16 +815,33 @@ public final class BackupCoordinator {
         }
     }
 
-    /// Restores the entries. `cancelCurrent` stops it until the items start to move into place.
-    @discardableResult
-    public func restore(entries: [CatalogEntry], from archive: ArchiveInfo, disk: KnownDisk, target: RestoreTarget) async throws -> RestoreResult {
+    public func dismissLastRestore() { lastRestore = nil }
+
+    /// Restores the entries and puts the outcome in `lastRestore`. `cancelCurrent` stops it until the items
+    /// start to move into place.
+    public func restore(entries: [CatalogEntry], from archive: ArchiveInfo, disk: KnownDisk, target: RestoreTarget) async {
+        // A restore that is refused must not hide the outcome of the one that runs.
+        guard activity.isIdle else { return }
+        lastRestore = nil
+        do {
+            lastRestore = .finished(try await runRestore(entries: entries, from: archive, disk: disk, target: target))
+        } catch is CancellationError {
+            lastRestore = .failed("Stopped. Nothing was changed.")
+        } catch {
+            lastRestore = .failed(error.localizedDescription)
+        }
+    }
+
+    private func runRestore(entries: [CatalogEntry], from archive: ArchiveInfo, disk: KnownDisk, target: RestoreTarget) async throws -> RestoreResult {
         let v = try access(to: disk)
         guard let engine else { throw EngineError.engineMissing }
         guard activity.isIdle else { throw EngineError.busy }
         activity = .restoring(RestoreProgress())
         beginKeepAwake("Restoring")
-        let work = Task.detached(priority: .userInitiated) {
-            try await engine.restore(entries: entries, from: archive, disk: disk, on: v, target: target) { [weak self] p in
+        let work = Task.detached(priority: .userInitiated) { [leftoverRemoval] in
+            // Both use the record of temporary folders.
+            await leftoverRemoval?.value
+            return try await engine.restore(entries: entries, from: archive, disk: disk, on: v, target: target) { [weak self] p in
                 Task { @MainActor in
                     // A late progress line must not bring back an activity that ended or an earlier step.
                     guard case .restoring(let now) = self?.activity, !now.placing || p.placing else { return }

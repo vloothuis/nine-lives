@@ -28,6 +28,14 @@ struct OverviewView: View {
                         }
                     }
                 }
+                if let outcome = c.lastRestore {
+                    Card {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Latest restore").font(.headline)
+                            RestoreOutcomeView(outcome: outcome)
+                        }
+                    }
+                }
                 notes
                 if !c.state.disks.isEmpty { DisksSection() }
             }

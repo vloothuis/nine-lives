@@ -92,7 +92,7 @@ public struct ResticItemError: Sendable, Equatable {
     }
 
     /// The content was restored, but an extended attribute was not.
-    public var isAttributeOnly: Bool { message.contains("xattr.") }
+    public var isAttributeOnly: Bool { message.hasPrefix("xattr.") }
 }
 
 /// Classification of restic's exit codes.

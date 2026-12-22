@@ -53,7 +53,7 @@ public enum EngineError: LocalizedError, Equatable {
             return "Old backups were removed from \(n), but there was too little room to free their space. Delete about 200 MB of other files on it, then open Free Up Space again."
         case .nothingToRestore: return "There is nothing to restore."
         case .noRoomToRestore(let bytes):
-            return "The items need \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)), and the disk they go to does not have that much free space."
+            return "The items need \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)), and the disk they go to does not have enough free space. At least 200 MB must stay free."
         case .noRoomToCleanUp(let n):
             return "\(n) is completely full, so not even old backups can be removed. Delete a few megabytes of other files on it, then try again."
         }
@@ -715,16 +715,16 @@ public final class BackupEngine: Sendable {
         progress: @escaping @Sendable (RestoreProgress) -> Void = { _ in }
     ) async throws -> RestoreResult {
         let repo = try repo(for: disk, on: volume)
-        let entries = Self.withoutNested(entries).filter { RestorePlacer.isSafe($0.path) }
-        guard !entries.isEmpty else { throw EngineError.nothingToRestore }
-        let paths = entries.map(\.path)
+        let entries = Self.withoutNested(entries)
+        let paths = entries.map(\.path).filter(RestorePlacer.isSafe)
+        guard !paths.isEmpty else { throw EngineError.nothingToRestore }
         // The volumes the items end up on. The first one holds the temporary folder.
         let places: [URL] = switch target {
         case .folder(let parent): [Self.existingFolder(above: parent.path + "/item")]
         case .originalLocation: entries.map { Self.existingFolder(above: $0.originalPath) }
         }
         var state = RestoreProgress()
-        state.bytesTotal = try await restic.restoreSize(repo: repo, snapshot: archive.id, paths: paths, destination: places[0])
+        state.bytesTotal = try await restic.restoreSize(repo: repo, snapshot: archive.id, paths: paths)
         progress(state)
         for place in Set(places) where (VolumeInspector.usableSpace(at: place) ?? 0) < state.bytesTotal + Self.minimumFreeSpace {
             throw EngineError.noRoomToRestore(state.bytesTotal)
@@ -738,6 +738,8 @@ public final class BackupEngine: Sendable {
             p.bytesTotal = total
             progress(p)
         }
+        // When the backup disk is gone, every remaining file fails. That is not a damaged backup.
+        if !failed.isEmpty { _ = try await restic.listArchives(repo: repo, tag: Self.tag, lock: false) }
         try Task.checkCancellation()
         state.placing = true
         progress(state)

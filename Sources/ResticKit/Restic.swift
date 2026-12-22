@@ -83,6 +83,7 @@ public final class Restic: Sendable {
         _ args: [String],
         repo: ResticRepo?,
         workingDirectory: URL? = nil,
+        exactArguments: Bool = false,
         onMessage: (@Sendable (ResticMessage) -> Void)? = nil,
         onStdoutLine: (@Sendable (String) -> Void)? = nil,
         intercept: (@Sendable (String) -> Bool)? = nil
@@ -108,6 +109,7 @@ public final class Restic: Sendable {
             arguments: fullArgs,
             environment: environment(password: repo?.password),
             currentDirectory: workingDirectory,
+            exactArguments: exactArguments,
             onStdoutLine: stdoutHandler,
             onStderrLine: handle
         )
@@ -407,9 +409,10 @@ public final class Restic: Sendable {
 
     /// Escapes the characters that `--include` treats as a pattern, so a path only matches itself.
     static func escapePattern(_ path: String) -> String {
-        path.reduce(into: "") { out, c in
-            if "\\*?[".contains(c) { out.append("\\") }
-            out.append(c)
+        // By scalar: a pattern character with a combining mark is one `Character`.
+        path.unicodeScalars.reduce(into: "") { out, c in
+            if "\\*?[".unicodeScalars.contains(c) { out.unicodeScalars.append("\\") }
+            out.unicodeScalars.append(c)
         }
     }
 
@@ -417,12 +420,14 @@ public final class Restic: Sendable {
         ["restore", snapshot, "--target", destination.path] + paths.flatMap { ["--include", "/" + Self.escapePattern($0)] }
     }
 
-    /// The size of `paths` in a snapshot. Writes nothing.
-    public func restoreSize(repo: ResticRepo, snapshot: String, paths: [String], destination: URL) async throws -> Int64 {
+    /// The size of `paths` in a snapshot, without the items that cannot be read. Writes nothing.
+    public func restoreSize(repo: ResticRepo, snapshot: String, paths: [String]) async throws -> Int64 {
         let summary = SummaryBox()
-        _ = try await executeChecked(restoreArguments(snapshot, paths, destination) + ["--dry-run", "--no-lock"], repo: repo, onMessage: {
+        // restic leaves out files that are already at the destination, so it must not exist.
+        let nowhere = URL(fileURLWithPath: "/nine-lives-\(UUID().uuidString)")
+        _ = try await itemErrors(restoreArguments(snapshot, paths, nowhere) + ["--dry-run", "--no-lock"], repo: repo) {
             if $0.message_type == "summary" { summary.set($0) }
-        })
+        }
         return summary.value?.total_bytes ?? 0
     }
 
@@ -438,26 +443,32 @@ public final class Restic: Sendable {
     ) async throws -> [ResticItemError] {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         return try await withoutLockIfNeeded { extra in
-            let failed = ItemErrors()
-            let e = try await self.execute(self.restoreArguments(snapshot, paths, destination) + extra, repo: repo, onMessage: { m in
-                switch m.message_type {
-                case "status": if let done = m.bytes_restored, let total = m.total_bytes { progress(done, total) }
-                case "error": failed.add(m)
-                default: break
-                }
-            })
-            switch e.exit {
-            case .success, .warning: return failed.items
-            case .cancelled: throw CancellationError()
-            case .failure:
-                // A signal before restic is ready for it ends the process with another code.
-                try Task.checkCancellation()
-                let error = e.logs.error(exitCode: e.code)
-                // restic goes on after an item fails and ends with "There were N errors".
-                guard e.code == 1, !failed.items.isEmpty, !failed.hasOther,
-                      error.messages.allSatisfy({ $0.contains("There were ") && $0.contains(" errors") }) else { throw error }
-                return failed.items
+            try await self.itemErrors(self.restoreArguments(snapshot, paths, destination) + extra, repo: repo) { m in
+                if m.message_type == "status", let done = m.bytes_restored, let total = m.total_bytes { progress(done, total) }
             }
+        }
+    }
+
+    /// Runs a restore command. Returns the items that failed, and throws when anything else went wrong.
+    private func itemErrors(
+        _ args: [String], repo: ResticRepo, onMessage: @escaping @Sendable (ResticMessage) -> Void
+    ) async throws -> [ResticItemError] {
+        let failed = ItemErrors()
+        let e = try await execute(args, repo: repo, exactArguments: true, onMessage: { m in
+            if m.message_type == "error" { failed.add(m) }
+            onMessage(m)
+        })
+        switch e.exit {
+        case .success, .warning: return failed.items
+        case .cancelled: throw CancellationError()
+        case .failure:
+            // A signal before restic is ready for it ends the process with another code.
+            try Task.checkCancellation()
+            let error = e.logs.error(exitCode: e.code)
+            // restic goes on after an item fails and ends with "There were N errors".
+            guard e.code == 1, !failed.items.isEmpty, !failed.hasOther,
+                  error.messages.allSatisfy({ $0.contains("There were ") && $0.contains(" errors") }) else { throw error }
+            return failed.items
         }
     }
 

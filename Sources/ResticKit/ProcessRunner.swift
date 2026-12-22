@@ -77,23 +77,47 @@ enum ProcessTree {
 }
 
 public enum ProcessRunner {
+    /// A bash word with every special byte as an octal code. The result is plain ASCII.
+    static func shellQuoted(_ s: String) -> String {
+        var out = "$'"
+        for b in s.utf8 {
+            switch b {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "/"), UInt8(ascii: "."), UInt8(ascii: "-"), UInt8(ascii: "_"):
+                out.unicodeScalars.append(Unicode.Scalar(b))
+            default:
+                let o = String(b, radix: 8)
+                out += "\\" + String(repeating: "0", count: 3 - o.count) + o
+            }
+        }
+        return out + "'"
+    }
+
     /// Runs a process, streaming stderr (and optionally stdout) line by line.
     /// Cancelling the task sends SIGINT, then SIGTERM after a grace period.
     /// The process runs with the priority in `ProcessPriority.current`, if any.
     /// With `signalTree` false, only the process itself is signalled, so it can still use its children
     /// (for example ssh) to clean up.
+    /// `Process` changes accented letters in arguments to their decomposed form. With `exactArguments` they
+    /// arrive as given, which matters when they are compared with names in a backup.
     public static func run(
         executable: URL,
         arguments: [String],
         environment: [String: String],
         currentDirectory: URL? = nil,
         signalTree: Bool = true,
+        exactArguments: Bool = false,
         onStdoutLine: (@Sendable (String) -> Void)? = nil,
         onStderrLine: (@Sendable (String) -> Void)? = nil
     ) async throws -> ProcessResult {
         let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
+        if exactArguments, !arguments.allSatisfy({ $0.utf8.allSatisfy { $0 < 0x80 } }) {
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = ["-c", "exec " + ([executable.path] + arguments).map(shellQuoted).joined(separator: " ")]
+        } else {
+            process.executableURL = executable
+            process.arguments = arguments
+        }
         process.environment = environment
         process.currentDirectoryURL = currentDirectory
         process.qualityOfService = .utility

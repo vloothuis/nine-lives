@@ -25,6 +25,25 @@ struct RestoreProgressBar: View {
     }
 }
 
+/// How the latest restore ended, with a button to dismiss it.
+struct RestoreOutcomeView: View {
+    @Environment(BackupCoordinator.self) private var c
+    let outcome: RestoreOutcome
+
+    var body: some View {
+        HStack {
+            switch outcome {
+            case .finished(let result): RestoreResultView(result: result)
+            case .failed(let text):
+                Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).lineLimit(2)
+            }
+            Button("Dismiss", systemImage: "xmark.circle.fill") { c.dismissLastRestore() }
+                .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                .help("Hide this message")
+        }
+    }
+}
+
 /// What a finished restore did, and what it could not do.
 struct RestoreResultView: View {
     let result: RestoreResult

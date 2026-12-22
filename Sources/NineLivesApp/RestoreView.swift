@@ -22,7 +22,6 @@ struct RestoreView: View {
     @State private var loading: String?
     @State private var loadedCount = 0
     @State private var error: String?
-    @State private var restored: RestoreResult?
     @State private var confirmOriginal = false
 
     private var connectedDisks: [KnownDisk] { c.state.disks.filter { c.isConnected($0) } }
@@ -75,7 +74,7 @@ struct RestoreView: View {
             Button("Keep Both") { restore(.originalLocation(.keepBoth)) }
             Button("Replace Current Files", role: .destructive) { restore(.originalLocation(.replace)) }
         } message: {
-            Text("Keep Both gives a restored item another name when the current one still exists. Replace moves current files that differ to the Trash. Files that are not in the backup stay.")
+            Text("Keep Both gives a restored item another name when the current one still exists. Replace moves current files that differ to the Trash. Files that are not in the backup stay. An app or photo library is replaced as a whole.")
         }
     }
 
@@ -155,8 +154,8 @@ struct RestoreView: View {
         HStack {
             if case .restoring(let progress) = c.activity {
                 RestoreProgressBar(progress: progress)
-            } else if let restored {
-                RestoreResultView(result: restored)
+            } else if let outcome = c.lastRestore {
+                RestoreOutcomeView(outcome: outcome)
             } else if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).lineLimit(2)
             } else {
@@ -199,7 +198,6 @@ struct RestoreView: View {
 
     private func reload() {
         guard let catalog else { return }
-        restored = nil
         error = nil
         entries = isSearching ? catalog.search(search.trimmingCharacters(in: .whitespaces)) : catalog.children(of: path)
     }
@@ -220,7 +218,6 @@ struct RestoreView: View {
     /// Reads the archive list when the disks changed, then the chosen backup's contents.
     /// A newer load cancels this one; a cancelled load leaves the state to the newer one.
     private func load(_ key: LoadKey) async {
-        restored = nil
         error = nil
         catalog = nil
         guard let disk else { loading = nil; return }
@@ -271,17 +268,8 @@ struct RestoreView: View {
     private func restore(_ target: RestoreTarget) {
         guard let disk, let archive else { return }
         let items = selectedEntries
-        restored = nil
         error = nil
-        Task {
-            do {
-                restored = try await c.restore(entries: items, from: archive, disk: disk, target: target)
-            } catch is CancellationError {
-                error = "Stopped. Nothing was changed."
-            } catch {
-                self.error = error.localizedDescription
-            }
-        }
+        Task { await c.restore(entries: items, from: archive, disk: disk, target: target) }
     }
 }
 
