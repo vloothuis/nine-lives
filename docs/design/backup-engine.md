@@ -61,7 +61,7 @@ comes from `--cache-dir`, so it stays inside the app's own cache folder. Exit co
 | 0 | done |
 | 3 | done, but some files could not be read |
 | 1 | failed, and no snapshot was written |
-| 11 | the repository is locked by another process |
+| 11 | the repository is locked by another process, or it was pruned while the Mac slept |
 | 130 | stopped by a signal |
 
 ### Filter (`filter.rs`)
@@ -168,12 +168,13 @@ engine writes restic-format lock files through the raw backend, so no new rustic
 - The lock holds the real host name and the engine's process ID, so `restic unlock` can tell when it is
   stale.
 - It is not exclusive, like the lock of `restic backup`. Acquiring follows restic: check for an exclusive
-  lock, write ours, wait, check again. A fresh exclusive lock means exit code 11.
+  lock, write ours, wait, check again. An exclusive lock means exit code 11. The index is loaded after
+  the lock is taken.
 - Every five minutes a new lock file is written and the old one deleted, because lock files are named after
   their content.
-- Before the snapshot is saved, the engine checks that its last successful refresh is younger than restic's
-  stale timeout (30 minutes). If not, for example after the Mac slept, another client may have pruned, so
-  the engine stops without saving.
+- When the lock was not refreshed in time, for example while the Mac slept, the engine takes a new one and
+  checks that no pack or index file it relies on is gone. If one is, it stops at once. See
+  [survive-sleep.md](survive-sleep.md).
 - On exit, and on SIGINT or SIGTERM, the engine removes its lock. Swift sends the signal to the engine only,
   and stops ssh after the engine has exited or the grace period has passed.
 
@@ -187,7 +188,8 @@ names. Sharing halves the cache: before, both kept a copy of the same tree packs
 
 rustic only removes packs that are gone from the repository during `check`. So the engine trims the cache
 itself: after it holds its lock, it lists the repository's packs and deletes every cached pack
-that is not in the list. The lock keeps prune out while the engine runs, so the list stays valid.
+that is not in the list. The lock keeps prune out while the list is made and used. After a long
+sleep, see [survive-sleep.md](survive-sleep.md).
 
 - Only regular files named with 64 hex characters, in `<cache-dir>/<repository ID>/data/<xx>/`, are
   deleted. Links are never followed.
@@ -287,7 +289,7 @@ What must be protected:
 | The parent is silently dropped, so a sweep re-reads everything | The parent is looked up by ID. If it is not used, the snapshot is still complete, and the engine's warning goes into the backup's notes |
 | An unreadable folder is stored as an empty folder | The folder is opened before its node is written. If that fails it is left out and reported |
 | A hard-linked file changes through a folder that was not reported | The splice reports changed files with several links, and the next backup is a sweep |
-| Another process prunes while the engine writes | Restic-format lock with the real host and process ID, refreshed. The engine refuses to start with a fresh exclusive lock, and refuses to save after its lock went stale |
+| Another process prunes while the engine writes | Restic-format lock with the real host and process ID, refreshed. The engine refuses to start with an exclusive lock. After its lock went stale it continues only when no file is gone |
 | Crash or kill halfway | Data packs, then index and trees, are written before the snapshot, which is one file. Nothing refers to unfinished packs. The next prune removes them. `restic unlock` sees the dead process and removes the lock |
 | SFTP connection drops while writing | Temporary name, then rename. A file is only listed under its final name once complete |
 | SFTP server hangs | A timeout on every request |
@@ -319,7 +321,8 @@ What must be protected:
 - **Cross-check with restic:** the same tree backed up by restic and by the engine with the default rules,
   markers, a folder with mode 000 and a path choice. `restic ls` must list the same paths.
 - **Locks:** `restic prune` during an engine run must fail; `restic unlock` after `kill -9` of the engine
-  must remove its lock.
+  must remove its lock. After a long pause the engine must continue, and it must stop when a prune ran
+  or the connection dropped meanwhile.
 - **Upgrade:** the engine's first sweep of a restic-made repository has no new files and adds only trees.
 - **SFTP:** with `NL_ENGINE_SFTP=1` the comparison, cross-check and lock tests run over SFTP, with
   OpenSSH's `sftp-server` started directly instead of ssh. `sftp_faults.sh` puts a proxy in between that

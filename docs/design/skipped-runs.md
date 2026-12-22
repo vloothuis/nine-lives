@@ -28,8 +28,8 @@ without a backup, and a server that keeps dropping the connection while it answe
    otherwise.
 2. **New outcome `.skipped`.** On disk it is stored as `cancelled` with `"skipped": true`, so
    older versions can still read the state file. A scheduled run that loses its connection is saved as skipped,
-   with one plain sentence ("pi stopped answering, so this backup was skipped. Nine Lives tries
-   again when pi is reachable.") and the raw output in `details`. It sets `lastFailure` as
+   with one plain sentence ("The connection to pi dropped, so this backup did not finish. Nine
+   Lives tries again when pi is reachable.") and the raw output in `details`. It sets `lastFailure` as
    before, so the next attempt waits 15 minutes and does not loop against a flaky server. No
    notification is posted. A skip directly after a skip of the same server, with no other run in between, merges into that record. The record keeps a count and the time of the
    first skip. Other scheduled server failures now post a notification, because

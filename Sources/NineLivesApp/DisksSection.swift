@@ -60,6 +60,9 @@ struct DisksSection: View {
                 }
                 Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
                     row("Last backup", disk.lastBackup.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Never")
+                    if let i = c.interruptions(of: disk) {
+                        row("Interrupted", "\(i.count) attempt\(i.count == 1 ? "" : "s") since \(i.since.formatted(date: .abbreviated, time: .shortened))")
+                    }
                     if let t = disk.lastFullBackupDuration { row("Full backup took", Fmt.duration(t)) }
                     if let t = disk.lastQuickBackupDuration { row("Quick backup took", Fmt.duration(t)) }
                     if let s = disk.storedSize { row("Backups use", Fmt.bytes(s)) }

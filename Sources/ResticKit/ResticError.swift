@@ -60,6 +60,7 @@ public struct ResticError: LocalizedError, Sendable {
         if isSFTPMissing { return "The server does not offer SFTP, which Nine Lives needs." }
         if isAuthenticationFailure { return "The server did not accept the Nine Lives key." }
         if isConnectionProblem { return "Could not reach the server." }
+        if isChangedDuringSleep { return "Another computer changed the backups while this Mac slept." }
         let lines = everything.filter { !$0.isEmpty }
         if lines.count == 1, let one = lines.first, one.count <= 160 { return one.replacingOccurrences(of: "Fatal: ", with: "") }
         return "restic reported an error (code \(exitCode))."
@@ -74,6 +75,8 @@ public struct ResticError: LocalizedError, Sendable {
     public var isCancelled: Bool { exitCode == 130 }
     public var isWrongPassphrase: Bool { exitCode == 12 }
     public var isLockProblem: Bool { exitCode == 11 }
+    /// nl-engine found files gone after a long sleep. Its exit code is that of a lock problem.
+    var isChangedDuringSleep: Bool { isLockProblem && mentions(["repository changed while the mac slept"]) }
     public var isRepositoryMissing: Bool { exitCode == 10 }
     public var isOutOfSpace: Bool { mentions(["no space left"]) }
     /// The lock file could not be written, for example on a full or read-only disk.
