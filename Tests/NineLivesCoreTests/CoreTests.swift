@@ -738,11 +738,32 @@ private final class BundleMarker {}
         #expect(BackupCoordinator.skippedInARow([record(.failed), record(.skipped)], diskID: "A") == 0)
     }
 
+    @Test func interruptionsCountFromTheOldestSkip() {
+        var newest = record(.skipped, repeats: 2)
+        newest.start = Date(timeIntervalSince1970: 900)
+        newest.skippedSince = Date(timeIntervalSince1970: 500)
+        var oldest = record(.skipped)
+        oldest.start = Date(timeIntervalSince1970: 100)
+        let i = BackupCoordinator.interruptions([newest, record(.success, disk: "B"), oldest, record(.success), record(.skipped)], diskID: "A")
+        #expect(i == .init(count: 3, since: Date(timeIntervalSince1970: 100)))
+        #expect(BackupCoordinator.interruptions([newest], diskID: "A")?.since == Date(timeIntervalSince1970: 500))
+        #expect(BackupCoordinator.interruptions([record(.success), newest], diskID: "A") == nil)
+        #expect(BackupCoordinator.interruptions([], diskID: "A") == nil)
+    }
+
+    @Test func aChangeDuringSleepIsExplained() {
+        let gone = ResticError(exitCode: 11, messages: ["nl-engine: the repository changed while the Mac slept (3 files are gone), so the backup must start again"])
+        #expect(gone.isLockProblem)
+        #expect(gone.localizedDescription.contains("while this Mac slept"))
+        let locked = ResticError(exitCode: 11, messages: ["nl-engine: repository is locked by PID 1 on b by u"])
+        #expect(!locked.localizedDescription.contains("slept"))
+    }
+
     @Test func skippedRunsDoNotReplaceTheLastResult() {
         var failed = record(.failed)
         failed.messages = ["The server did not accept the Nine Lives key."]
         var skipped = record(.skipped)
-        skipped.messages = ["pi stopped answering, so this backup was skipped."]
+        skipped.messages = ["The connection to pi dropped, so this backup did not finish."]
         let results = BackupCoordinator.currentResults(history: [skipped, failed], disks: ["A"], running: nil)
         #expect(results.map(\.outcome) == [.failed])
     }

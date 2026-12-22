@@ -608,7 +608,7 @@ public final class BackupCoordinator {
                 record.outcome = trigger == .manual ? .failed : .skipped
                 record.messages = [trigger == .manual
                     ? "The connection to \(disk.name) dropped. Check that \(disk.name) is on and awake, then try again."
-                    : "\(disk.name) stopped answering, so this backup was skipped. Nine Lives tries again when \(disk.name) is reachable."]
+                    : "The connection to \(disk.name) dropped, so this backup did not finish. Nine Lives tries again when \(disk.name) is reachable."]
                 record.details = Self.details(error)
                 if trigger != .manual { updateDisk(disk.id) { $0.lastFailure = Date() } }
             } else {
@@ -927,6 +927,20 @@ public final class BackupCoordinator {
             d.isRemote && directServers.contains(d.id)
                 && Self.skippedInARow(state.history, diskID: d.id) >= Self.skipsBeforeWarning
         }?.name
+    }
+
+    /// The attempts since the last finished backup of a disk that lost their connection.
+    public struct Interruptions: Equatable, Sendable {
+        public var count: Int
+        public var since: Date
+    }
+
+    public func interruptions(of disk: KnownDisk) -> Interruptions? { Self.interruptions(state.history, diskID: disk.id) }
+
+    nonisolated static func interruptions(_ history: [BackupRecord], diskID: String) -> Interruptions? {
+        guard let first = history.lazy.filter({ $0.diskID == diskID }).prefix(while: { $0.outcome == .skipped }).reversed().first
+        else { return nil }
+        return Interruptions(count: skippedInARow(history, diskID: diskID), since: first.skippedSince ?? first.start)
     }
 
     nonisolated static func skippedInARow(_ history: [BackupRecord], diskID: String) -> Int {

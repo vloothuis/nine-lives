@@ -813,6 +813,18 @@ impl Store for Sftp {
     fn list(&self, dir: &str) -> Result<Vec<String>> {
         Ok(self.list_files(dir)?.into_iter().map(|(n, _)| n).filter(|n| !n.contains('-')).collect())
     }
+    fn list_packs(&self) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for (name, a) in self.read_dir(&self.full("data"))? {
+            if a.is_dir() && name.len() == 2 {
+                out.extend(Store::list(self, &format!("data/{name}"))?);
+            }
+        }
+        Ok(out)
+    }
+    fn alive(&self) -> bool {
+        self.conn.dead.lock().unwrap().is_none()
+    }
     fn read(&self, path: &str) -> Result<Vec<u8>> {
         self.read_range(&self.full(path), 0, None)
     }

@@ -484,7 +484,8 @@ public final class BackupEngine: Sendable {
         do {
             return try await op()
         } catch let e as ResticError where e.isLockProblem {
-            // A previous run was killed. Only one job runs at a time, so the lock is stale.
+            // A previous run was killed, or the backups changed while the Mac slept. Only one job runs at
+            // a time, so a lock of this Mac is stale.
             try await restic.unlock(repo: repo)
             return try await op()
         }
@@ -631,6 +632,7 @@ public final class BackupEngine: Sendable {
         }
         var decision = ChangeTracker.decide(facts)
         var notes: [String] = []
+        var quickFailed = false
 
         if case .incremental(let changes) = decision, let state {
             starting(.quick)
@@ -654,6 +656,7 @@ public final class BackupEngine: Sendable {
                 backupLog.error("Quick backup failed, making a full backup: \(e.summary)")
                 notes.append("The quick backup failed, so a full backup was made instead: \(e.summary)")
                 decision = .full(reason: "the quick backup failed", force: false)
+                quickFailed = true
             }
         }
 
@@ -661,10 +664,15 @@ public final class BackupEngine: Sendable {
         backupLog.info("Full backup\(force ? " reading all files" : ""): \(reason, privacy: .public)")
         // The newest snapshot is the parent, also when it was made by restic: files whose size and
         // modification time match are not read again.
-        let parent = facts.newestSnapshotID
+        var parent = facts.newestSnapshotID
+        // A quick backup or first attempt can end because another computer changed the backups. The
+        // parent may be gone then, so it is looked up again.
+        var lookUp = quickFailed
         starting(.full)
         let r = try await recovering(repo) {
-            try await engine.backup(repo: repo, options: options, run: .sweep(parent: parent, force: force), progress: progress)
+            if lookUp { parent = try await restic.listArchives(repo: repo, tag: Self.tag).first?.id }
+            lookUp = true
+            return try await engine.backup(repo: repo, options: options, run: .sweep(parent: parent, force: force), progress: progress)
         }
         if let state, state.snapshotID != state.sweepSnapshotID, r.filesNew + r.filesChanged > 0 {
             backupLog.info("Full backup after quick backups found \(r.filesNew) new and \(r.filesChanged) changed files")

@@ -22,15 +22,16 @@ mod versions;
 mod walk;
 
 use std::{
+    collections::HashSet,
     path::{Component, Path, PathBuf},
     process::ExitCode,
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicBool, Ordering}},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use rustic_backend::BackendOptions;
 use rustic_core::{
-    Credentials, IndexedIdsStatus, Repository, RepositoryBackends, RepositoryOptions,
+    Credentials, IndexedIdsStatus, OpenStatus, Repository, RepositoryBackends, RepositoryOptions,
     repofile::SnapshotFile,
 };
 use serde_json::json;
@@ -38,7 +39,7 @@ use serde_json::json;
 use crate::{
     filter::{CACHEDIR_TAG, Marker, PatternList},
     gitignored::GitIgnored,
-    lock::{Codec, Lock, Locked, State},
+    lock::{Codec, Limits, Lock},
     output::{Bars, Out},
     store::{Guarded, LocalStore, Store},
     walk::{Filter, Walker},
@@ -109,7 +110,7 @@ fn parse_args(raw: Vec<String>) -> Result<Args> {
     Ok(a)
 }
 
-struct RepoCodec(Arc<Repo>);
+struct RepoCodec(Repository<OpenStatus>);
 
 impl Codec for RepoCodec {
     fn encode(&self, data: &[u8]) -> Result<Vec<u8>> {
@@ -130,7 +131,8 @@ static SIGNALED: AtomicBool = AtomicBool::new(false);
 /// Removes the lock and exits with 130. Nothing refers to packs written so far, and no snapshot
 /// was saved.
 fn release_and_exit(l: &Lock) -> ! {
-    l.release();
+    // Kept until the exit, so no thread starts writing an index or snapshot.
+    let _released = l.release();
     std::process::exit(130);
 }
 
@@ -170,31 +172,40 @@ fn connect(args: &Args) -> Result<(Arc<dyn rustic_core::WriteBackend>, Arc<dyn S
     Ok((be, store))
 }
 
-fn open(args: &Args, out: &Arc<Out>, state: &Arc<State>) -> Result<(Arc<Repo>, Arc<dyn Store>, Arc<dyn rustic_core::WriteBackend>)> {
+/// Opened with the password, but without the index.
+struct Opened {
+    repo: Repository<OpenStatus>,
+    store: Arc<dyn Store>,
+    codec: RepoCodec,
+    /// Set once the repository is locked.
+    lock: Arc<OnceLock<Weak<Lock>>>,
+}
+
+fn open(args: &Args, out: &Arc<Out>) -> Result<Opened> {
     let password = std::env::var("NL_ENGINE_PASSWORD").context("NL_ENGINE_PASSWORD is not set")?;
     let (be, store) = connect(args)?;
     let raw = be.clone();
-    let guarded = Arc::new(Guarded { inner: be, state: state.clone() });
+    let lock: Arc<OnceLock<Weak<Lock>>> = Arc::default();
+    let guarded = Arc::new(Guarded { inner: be, lock: lock.clone() });
     let backends = RepositoryBackends::new(guarded, None);
     let mut opts = RepositoryOptions::default();
     match &args.cache_dir {
         Some(d) => opts.cache_dir = Some(d.clone()),
         None => opts.no_cache = true,
     }
-    let r = Repository::new_with_progress(&opts, &backends, Bars(out.clone()))?
-        .open(&Credentials::password(password))?
-        .to_indexed_ids()?;
-    Ok((Arc::new(r), store, raw))
+    let repo = Repository::new_with_progress(&opts, &backends, Bars(out.clone()))?.open(&Credentials::password(password))?;
+    // A second handle without index or cache, because `repo` is used up when the index is loaded.
+    let codec = RepoCodec(
+        Repository::new(&RepositoryOptions::default().no_cache(true), &RepositoryBackends::new(raw, None))?
+            .open(&Credentials::Masterkey(repo.key()))?,
+    );
+    Ok(Opened { repo, store, codec, lock })
 }
 
-/// Removes cached packs that prune deleted. Runs while the lock is held, so prune cannot change the list.
+/// Removes cached packs that prune deleted. `packs` was listed while the lock was held.
 /// Failures only cost disk space, so they are reported on stderr and never stop the backup.
-fn trim_cache(repo_cache: &Path, be: &dyn rustic_core::WriteBackend) {
-    let packs = match be.list(rustic_core::FileType::Pack) {
-        Ok(l) => l.into_iter().map(|id| id.to_hex().to_string()).collect(),
-        Err(e) => return eprintln!("nl-engine: not trimming the cache: {e}"),
-    };
-    if let Err(e) = cache::trim(repo_cache, &packs) {
+fn trim_cache(repo_cache: &Path, packs: &HashSet<String>) {
+    if let Err(e) = cache::trim(repo_cache, packs) {
         eprintln!("nl-engine: trimming the cache failed: {e}");
     }
 }
@@ -249,17 +260,17 @@ fn run(args: Args) -> Result<()> {
     retry::raise_open_file_limit();
     let out = Out::new(args.command == "backup");
     if args.command == "versions" {
-        let (repo, _, _) = open(&args, &out, &Arc::new(State::default()))?;
+        let repo = open(&args, &out)?.repo.to_indexed_ids()?;
         return versions::run(&repo, &out, &args.sources[0], &args.tags);
     }
     let filter = Arc::new(build_filter(&args)?);
     let sources = walk::normalize_sources(&args.sources)?;
     let walker = Walker::new(filter, out.clone(), &sources)?;
-    let state = Arc::new(State::default());
-    let (repo, store, raw) = open(&args, &out, &state)?;
+    let Opened { repo, store, codec, lock: slot } = open(&args, &out)?;
 
     ACQUIRING.store(true, Ordering::SeqCst);
-    let lock = Arc::new(Lock::acquire(store, Arc::new(RepoCodec(repo.clone())), state)?);
+    let lock = Lock::acquire(store, Arc::new(codec), Limits::from_env())?;
+    _ = slot.set(Arc::downgrade(&lock));
     {
         let mut slot = LOCK.lock().unwrap();
         if SIGNALED.load(Ordering::SeqCst) {
@@ -267,27 +278,30 @@ fn run(args: Args) -> Result<()> {
         }
         *slot = Some(lock.clone());
     }
-    if let Some(dir) = &args.cache_dir {
-        trim_cache(&dir.join(repo.config().id.to_hex().as_str()), raw.as_ref());
-    }
-    let result = (|| -> Result<(SnapshotFile, bool)> {
+    let result = (|| -> Result<(Repo, SnapshotFile, bool)> {
+        let packs = lock.start()?;
+        if let Some(dir) = &args.cache_dir {
+            trim_cache(&dir.join(repo.config().id.to_hex().as_str()), &packs);
+        }
+        // Loaded under the lock, so it names no data that a prune is about to remove.
+        let repo = repo.to_indexed_ids()?;
         if args.command == "backup" {
             let host = args.host.as_deref().context("--host is required")?;
             let done = sweep::run(&repo, walker, &sources, host, &args.tags, args.parent.as_deref(), args.force)?;
-            Ok((done.snap, false))
+            Ok((repo, done.snap, false))
         } else {
             let parent = args.parent.as_deref().expect("checked");
             let done = splice::run(&repo, &walker, parent, args.changed.as_deref().expect("checked"))?;
-            Ok((done.snap, done.hard_links_changed))
+            Ok((repo, done.snap, done.hard_links_changed))
         }
     })();
+    let result = result.map_err(|e| lock.restart_reason().unwrap_or(e));
     if let Some(l) = LOCK.lock().unwrap().take() {
-        l.release();
+        drop(l.release());
     }
     drop(lock);
-    let (snap, hard_links_changed) = result?;
+    let (repo, snap, hard_links_changed) = result?;
     // The snapshot is saved. Reload the index, which now has the new trees, to pick the sample.
-    let repo = Arc::try_unwrap(repo).map_err(|_| anyhow!("repository still in use"))?;
     let repo = repo.drop_index().to_indexed_ids()?;
     summary(&out, &repo, &args.command, &snap, hard_links_changed)
 }
@@ -321,7 +335,7 @@ fn main() -> ExitCode {
         Ok(()) => {
             if output::ERRORS.load(Ordering::Relaxed) > 0 { ExitCode::from(3) } else { ExitCode::SUCCESS }
         }
-        Err(e) if e.downcast_ref::<Locked>().is_some() => {
+        Err(e) if lock::must_restart(&e) => {
             eprintln!("nl-engine: {e:#}");
             ExitCode::from(11)
         }
