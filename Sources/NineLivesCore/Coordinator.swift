@@ -815,6 +815,15 @@ public final class BackupCoordinator {
         }
     }
 
+    /// False without nl-engine, as in some development builds.
+    public var canListVersions: Bool { engine?.engine != nil }
+
+    /// Lists the versions of one item. Cancelling the calling task stops it.
+    public func versions(of entry: CatalogEntry, in archives: [ArchiveInfo], disk: KnownDisk) async throws -> VersionList {
+        let v = try access(to: disk)
+        return try await exclusive("Looking for versions…") { try await $0.versions(of: entry, in: archives, disk: disk, on: v) }
+    }
+
     public func dismissLastRestore() { lastRestore = nil }
 
     /// Restores the entries and puts the outcome in `lastRestore`. `cancelCurrent` stops it until the items

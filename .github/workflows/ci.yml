@@ -28,7 +28,7 @@ jobs:
       - name: Engine tests
         working-directory: Engine
         run: |
-          for t in compare restic_crosscheck locks; do
+          for t in compare restic_crosscheck locks versions; do
             tests/$t.sh
             NL_ENGINE_SFTP=1 tests/$t.sh
           done

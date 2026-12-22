@@ -23,6 +23,10 @@ struct RestoreView: View {
     @State private var loadedCount = 0
     @State private var error: String?
     @State private var confirmOriginal = false
+    /// The item whose versions are shown.
+    @State private var versionsOf: VersionsRequest?
+    /// The item to select when the chosen backup has loaded.
+    @State private var reveal: (archiveID: String, path: String)?
 
     private var connectedDisks: [KnownDisk] { c.state.disks.filter { c.isConnected($0) } }
     private var disk: KnownDisk? { connectedDisks.first { $0.id == diskID } ?? connectedDisks.first }
@@ -33,6 +37,13 @@ struct RestoreView: View {
     private struct DiskKey: Equatable {
         var connected: [String]
         var disk: String?
+    }
+
+    /// Keeps the disk, because `disk` changes when another one is picked or connected.
+    private struct VersionsRequest: Identifiable {
+        var entry: CatalogEntry
+        var disk: KnownDisk
+        var id: String { entry.path }
     }
 
     private struct LoadKey: Equatable {
@@ -70,11 +81,12 @@ struct RestoreView: View {
         .onAppear(perform: takeRequestedDisk)
         .onChange(of: nav.restoreDiskID, takeRequestedDisk)
         .task(id: loadKey) { await load(loadKey) }
-        .confirmationDialog("Put the items back where they were?", isPresented: $confirmOriginal) {
-            Button("Keep Both") { restore(.originalLocation(.keepBoth)) }
-            Button("Replace Current Files", role: .destructive) { restore(.originalLocation(.replace)) }
-        } message: {
-            Text("Keep Both gives a restored item another name when the current one still exists. Replace moves current files that differ to the Trash. Files that are not in the backup stay. An app or photo library is replaced as a whole.")
+        .originalLocationDialog(isPresented: $confirmOriginal) { restore(.originalLocation($0)) }
+        .onChange(of: loadKey.disk) { versionsOf = nil }
+        .sheet(item: $versionsOf) { request in
+            VersionsSheet(entry: request.entry, disk: request.disk,
+                          show: { show(request.entry, in: $0, of: $1) },
+                          restore: { restore([$0.entry(at: request.entry.path)], from: $0.newest, on: request.disk, to: $1) })
         }
     }
 
@@ -105,6 +117,9 @@ struct RestoreView: View {
                 }.width(80)
             }
             .contextMenu(forSelectionType: CatalogEntry.ID.self) { ids in
+                if ids.count == 1, c.canListVersions, let e = entries.first(where: { ids.contains($0.id) }) {
+                    Button("Show Versions…") { showVersions(of: e) }.disabled(!c.activity.isIdle)
+                }
                 if let e = entries.first(where: { ids.contains($0.id) }), isSearching {
                     Button("Show in Folder") { search = ""; navigate(to: e.isDirectory ? e.path : parent(of: e.path)) }
                 }
@@ -163,8 +178,13 @@ struct RestoreView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if c.canListVersions {
+                Button("Show Versions…") { if let e = selectedEntries.first { showVersions(of: e) } }
+                    .disabled(selectedEntries.count != 1 || !c.activity.isIdle)
+                    .help("List the different versions of the selected file or folder")
+            }
             Menu("Restore To…") {
-                Button("Choose Folder…") { chooseFolder() }
+                Button("Choose Folder…") { if let url = chooseRestoreFolder() { restore(.folder(url)) } }
                 Button("Original Location…") { confirmOriginal = true }
             }
             .fixedSize()
@@ -224,6 +244,8 @@ struct RestoreView: View {
         do {
             if archivesKey != key.disk {
                 loading = "Reading the list of backups…"
+                // The list of versions can still be stopping when the disks change.
+                while !c.activity.isIdle { try await Task.sleep(for: .milliseconds(200)) }
                 let list = try await c.archives(for: disk)
                 try Task.checkCancellation()
                 archives = list
@@ -246,28 +268,50 @@ struct RestoreView: View {
             loading = nil
             search = ""
             let home = String(NSHomeDirectory().dropFirst())
-            navigate(to: read.entry(at: home) != nil ? home : "")
+            // Another backup can load instead, for example when the disk went away.
+            let target = reveal
+            reveal = nil
+            if let target, target.archiveID == chosen.id {
+                select(target.path)
+            } else {
+                navigate(to: read.entry(at: home) != nil ? home : "")
+            }
         } catch {
             guard !Task.isCancelled else { return }
             loading = nil
+            reveal = nil
             self.error = error.localizedDescription
         }
     }
 
     // MARK: Restoring
 
-    private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Restore Here"
-        if panel.runModal() == .OK, let url = panel.url { restore(.folder(url)) }
+    private func showVersions(of entry: CatalogEntry) {
+        guard let disk else { return }
+        versionsOf = VersionsRequest(entry: entry, disk: disk)
+    }
+
+    /// Opens a backup at an item. `list` is newer than the list the window has.
+    private func show(_ entry: CatalogEntry, in chosen: ArchiveInfo, of list: [ArchiveInfo]) {
+        archives = list
+        search = ""
+        if chosen.id == archive?.id { select(entry.path) } else {
+            reveal = (chosen.id, entry.path)
+            archiveID = chosen.id
+        }
+    }
+
+    private func select(_ item: String) {
+        navigate(to: parent(of: item))
+        selection = [item]
     }
 
     private func restore(_ target: RestoreTarget) {
         guard let disk, let archive else { return }
-        let items = selectedEntries
+        restore(selectedEntries, from: archive, on: disk, to: target)
+    }
+
+    private func restore(_ items: [CatalogEntry], from archive: ArchiveInfo, on disk: KnownDisk, to target: RestoreTarget) {
         error = nil
         Task { await c.restore(entries: items, from: archive, disk: disk, target: target) }
     }
