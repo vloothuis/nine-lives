@@ -20,13 +20,16 @@ public enum EngineError: LocalizedError, Equatable {
     case serverRejectedKey(String)
     case hostKeyChanged(String)
     case repositoryChanged(String)
+    case backupsChanged(String)
+    case noRoomToCleanUp(String)
+    case spaceNotFreed(String)
 
     public var errorDescription: String? {
         switch self {
         case .engineMissing: return "The backup engine (restic) was not found."
         case .diskNotConnected(let n): return "\(n) is not connected."
         case .diskReadOnly(let n): return "\(n) is read-only, so nothing can be saved on it."
-        case .diskFull(let n): return "\(n) is almost full. Free up space on the disk or use a larger disk."
+        case .diskFull(let n): return "\(n) is almost full. Click Free Up Space to remove old backups, or use a larger disk."
         case .unsupportedFilesystem(let f):
             return "The disk is formatted as \(f). Reformat it as APFS in Disk Utility to use it for backups."
         case .repositoryMissing(let n):
@@ -42,6 +45,12 @@ public enum EngineError: LocalizedError, Equatable {
             return "The identity of \(n) changed. This can mean the server was reinstalled, or that someone is intercepting the connection. Backups to it are paused."
         case .repositoryChanged(let n):
             return "The backup folder on \(n) is not the one Nine Lives made, or it was changed. Nothing was backed up. If you replaced it on purpose, remove \(n) in Disks and add it again."
+        case .backupsChanged(let n):
+            return "The backups on \(n) changed since this list was made. Nothing was removed. Open Free Up Space again."
+        case .spaceNotFreed(let n):
+            return "Old backups were removed from \(n), but there was too little room to free their space. Delete about 200 MB of other files on it, then open Free Up Space again."
+        case .noRoomToCleanUp(let n):
+            return "\(n) is completely full, so not even old backups can be removed. Delete a few megabytes of other files on it, then try again."
         }
     }
 }
@@ -105,17 +114,21 @@ public final class BackupEngine: Sendable {
     public let engine: Engine?
     public let secrets: SecretStore
     public let catalogs: CatalogStore
+    /// Free space on a disk now. Tests replace it.
+    let freeSpace: @Sendable (VolumeInfo) -> Int64
 
     public static let tag = "ninelives"
     static let minimumFreeSpace: Int64 = 200_000_000
     /// Suffix of the folder that holds the new backups while the old borg backups still exist.
     static let migrationSuffix = "-restic"
 
-    public init(restic: Restic, engine: Engine? = nil, secrets: SecretStore, catalogs: CatalogStore) {
+    public init(restic: Restic, engine: Engine? = nil, secrets: SecretStore, catalogs: CatalogStore,
+                freeSpace: @escaping @Sendable (VolumeInfo) -> Int64 = { VolumeInspector.usableSpace(at: $0.url) ?? $0.availableCapacity }) {
         self.restic = restic
         self.engine = engine
         self.secrets = secrets
         self.catalogs = catalogs
+        self.freeSpace = freeSpace
     }
 
     // MARK: - Repository access
@@ -466,7 +479,7 @@ public final class BackupEngine: Sendable {
 
     // MARK: - Backup
 
-    private func recovering<T>(_ repo: ResticRepo, _ op: () async throws -> T) async throws -> T {
+    func recovering<T>(_ repo: ResticRepo, _ op: () async throws -> T) async throws -> T {
         do {
             return try await op()
         } catch let e as ResticError where e.isLockProblem {
@@ -492,8 +505,9 @@ public final class BackupEngine: Sendable {
     }
 
     /// Refuses to use a repository whose ID differs from what was recorded when the disk was added.
-    private func checkIdentity(disk: KnownDisk, repo: ResticRepo) async throws -> String {
-        let id = try await restic.repositoryID(repo: repo)
+    @discardableResult
+    func checkIdentity(disk: KnownDisk, repo: ResticRepo, lock: Bool = true) async throws -> String {
+        let id = try await restic.repositoryID(repo: repo, lock: lock)
         if let known = disk.repositoryID, known != id { throw EngineError.repositoryChanged(disk.name) }
         return id
     }
@@ -508,7 +522,6 @@ public final class BackupEngine: Sendable {
     ) async throws -> BackupRunResult {
         if let volume {
             guard volume.isWritable else { throw EngineError.diskReadOnly(disk.name) }
-            guard volume.availableCapacity > Self.minimumFreeSpace else { throw EngineError.diskFull(disk.name) }
         }
         let sources = settings.sources.filter { FileManager.default.fileExists(atPath: $0) }
         guard !sources.isEmpty else { throw EngineError.noSources }
@@ -518,7 +531,14 @@ public final class BackupEngine: Sendable {
             guard restic.repositoryExists(at: repo.url) else { throw EngineError.repositoryMissing(disk.name) }
         }
 
-        let id = try await recovering(repo) { try await checkIdentity(disk: disk, repo: repo) }
+        let isLow = { [freeSpace] in volume.map { freeSpace($0) <= Self.minimumFreeSpace } ?? false }
+        let needsRoom = isLow() || disk.outOfSpace == true
+        // A completely full disk has no room for a lock file.
+        let id = try await recovering(repo) { try await checkIdentity(disk: disk, repo: repo, lock: !needsRoom) }
+        if needsRoom {
+            try await makeRoom(disk: disk, repo: repo, retention: settings.retention)
+            if isLow() { throw EngineError.diskFull(disk.name) }
+        }
 
         let options = CreateOptions(
             sources: sources, excludePatterns: settings.excludePatterns(), includePatterns: settings.includePatterns,
@@ -565,7 +585,7 @@ public final class BackupEngine: Sendable {
     }
 
     /// Disk space the repository uses. nl-engine reads only the file list; restic's fallback opens every snapshot.
-    private func storedSize(repo: ResticRepo) async -> Int64? {
+    func storedSize(repo: ResticRepo) async -> Int64? {
         if let engine {
             do { return try await engine.storedSize(repo: repo) } catch {
                 backupLog.error("Measuring the backups failed: \(error.localizedDescription)")

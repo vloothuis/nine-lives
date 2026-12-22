@@ -47,10 +47,26 @@ public enum VolumeInspector {
         return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
     }
 
+    /// Free space now, with what macOS can clear by itself. Its value for "important usage" is 0 on some
+    /// ExFAT disks that have room, so the larger of the two counts.
+    public static func usableSpace(at url: URL) -> Int64? {
+        let fresh = URL(fileURLWithPath: url.path)
+        let clearable = (try? fresh.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+        guard let free = freeSpace(at: url) else { return clearable }
+        return max(free, clearable ?? 0)
+    }
+
+    /// Free blocks on the disk now.
+    public static func freeSpace(at url: URL) -> Int64? {
+        var s = statfs()
+        guard statfs(url.path, &s) == 0 else { return nil }
+        return Int64(clamping: UInt64(s.f_bavail).multipliedReportingOverflow(by: UInt64(s.f_bsize)).partialValue)
+    }
+
     public static func inspect(url: URL) -> VolumeInfo? {
         guard let info = diskutilInfo(path: url.path) else { return nil }
         guard let uuid = info["VolumeUUID"] as? String else { return nil }
-        let keys: Set<URLResourceKey> = [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeIsReadOnlyKey]
+        let keys: Set<URLResourceKey> = [.volumeTotalCapacityKey, .volumeIsReadOnlyKey]
         let values = try? url.resourceValues(forKeys: keys)
         let encrypted = (info["Encryption"] as? Bool ?? false)
             || (info["FileVault"] as? Bool ?? false)
@@ -61,8 +77,7 @@ public enum VolumeInspector {
             name: (info["VolumeName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? url.lastPathComponent,
             filesystem: info["FilesystemType"] as? String ?? "unknown",
             totalCapacity: Int64(values?.volumeTotalCapacity ?? (info["TotalSize"] as? Int ?? 0)),
-            availableCapacity: values?.volumeAvailableCapacityForImportantUsage
-                ?? Int64(info["FreeSpace"] as? Int ?? 0),
+            availableCapacity: usableSpace(at: url) ?? Int64(info["FreeSpace"] as? Int ?? 0),
             isEncrypted: encrypted,
             isInternal: info["Internal"] as? Bool ?? true,
             isWritable: (info["WritableVolume"] as? Bool ?? true) && !(values?.volumeIsReadOnly ?? false),

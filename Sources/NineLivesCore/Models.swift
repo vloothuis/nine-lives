@@ -325,6 +325,8 @@ public struct KnownDisk: Codable, Identifiable, Equatable, Sendable {
     public var legacyFolder: String?
     /// What the next backup needs to decide whether it can be incremental. Nil forces a full backup.
     public var incremental: IncrementalState?
+    /// Set when the last backup stopped because the location was full.
+    public var outOfSpace: Bool?
 
     public var isRemote: Bool { remote != nil }
     public var needsMigration: Bool { format != .restic }

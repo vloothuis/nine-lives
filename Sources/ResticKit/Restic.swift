@@ -214,9 +214,10 @@ public final class Restic: Sendable {
     }
 
     /// The repository ID. Opening the repository also proves the password is right.
-    public func repositoryID(repo: ResticRepo) async throws -> String {
+    /// Reading normally writes a lock file, which fails on a full disk; `lock: false` leaves it out.
+    public func repositoryID(repo: ResticRepo, lock: Bool = true) async throws -> String {
         struct Out: Decodable { var id: String }
-        let e = try await executeChecked(["cat", "config"], repo: repo)
+        let e = try await executeChecked(["cat", "config"] + (lock ? [] : ["--no-lock"]), repo: repo)
         return try JSONDecoder().decode(Out.self, from: e.stdout).id
     }
 
@@ -304,6 +305,53 @@ public final class Restic: Sendable {
         return true
     }
 
+    /// Without repacking, prune only deletes pack files that hold no needed data. It then writes almost
+    /// nothing, so it also works on a disk that is nearly full.
+    private static let noRepack = ["--max-repack-size", "0"]
+
+    /// Removes exactly these snapshots. Their data stays until `prune`.
+    public func forgetOnly(repo: ResticRepo, snapshots: [String]) async throws {
+        guard !snapshots.isEmpty else { return }
+        _ = try await executeChecked(["forget"] + snapshots, repo: repo)
+    }
+
+    /// Deletes pack files that no snapshot needs, without writing new ones.
+    public func pruneWithoutRepacking(repo: ResticRepo) async throws {
+        _ = try await executeChecked(["prune"] + Self.noRepack, repo: repo)
+    }
+
+    /// The snapshots a rule would remove, judged for each host name apart. Changes nothing and takes no lock.
+    public func snapshotsToForget(repo: ResticRepo, keep: [String], tag: String) async throws -> Set<String> {
+        struct Group: Decodable {
+            struct Snapshot: Decodable { var id: String }
+            var remove: [Snapshot]?
+        }
+        guard !keep.isEmpty else { return [] }
+        let e = try await executeChecked(
+            ["forget", "--dry-run", "--no-lock", "--tag", tag, "--group-by", "host"] + keep, repo: repo)
+        let line = e.stdout.split(separator: UInt8(ascii: "\n")).first.map { Data($0) } ?? Data("[]".utf8)
+        let groups = try JSONDecoder().decode([Group]?.self, from: line) ?? []
+        return Set(groups.flatMap { $0.remove ?? [] }.map(\.id))
+    }
+
+    /// Space that removing these snapshots and pruning without repacking would free. With no snapshots,
+    /// the space taken by data that no snapshot needs. Changes nothing and takes no lock.
+    public func spaceFreed(repo: ResticRepo, forgetting snapshots: [String]) async throws -> Int64 {
+        struct Out: Decodable {
+            struct Bytes: Decodable { var remove_total: Int64 }
+            var message_type: String?
+            var bytes: Bytes?
+        }
+        let command = snapshots.isEmpty ? ["prune"] : ["forget", "--prune"] + snapshots
+        let e = try await executeChecked(command + ["--dry-run", "--no-lock"] + Self.noRepack, repo: repo)
+        for line in e.stdout.split(separator: UInt8(ascii: "\n")) {
+            if let o = try? JSONDecoder().decode(Out.self, from: Data(line)), o.message_type == "summary", let b = o.bytes {
+                return b.remove_total
+            }
+        }
+        throw ResticError(exitCode: 1, messages: ["restic did not say how much space can be freed."])
+    }
+
     /// Removes snapshots outside the retention rules and frees their space.
     public func forget(repo: ResticRepo, retention: Retention, tag: String) async throws {
         let keep = retention.arguments
@@ -312,14 +360,14 @@ public final class Restic: Sendable {
             ["forget", "--tag", tag, "--group-by", "tags"] + keep + ["--prune"], repo: repo)
     }
 
-    public func listArchives(repo: ResticRepo, tag: String? = nil) async throws -> [ArchiveInfo] {
-        var args = ["snapshots"]
+    public func listArchives(repo: ResticRepo, tag: String? = nil, lock: Bool = true) async throws -> [ArchiveInfo] {
+        var args = ["snapshots"] + (lock ? [] : ["--no-lock"])
         if let tag { args += ["--tag", tag] }
         let e = try await executeChecked(args, repo: repo)
-        struct S: Decodable { var id: String; var short_id: String?; var time: String }
+        struct S: Decodable { var id: String; var short_id: String?; var time: String; var hostname: String? }
         let out = try JSONDecoder().decode([S]?.self, from: e.stdout) ?? []
         return out.compactMap { s in
-            ResticDate.parse(s.time).map { ArchiveInfo(id: s.id, name: s.short_id ?? String(s.id.prefix(8)), date: $0) }
+            ResticDate.parse(s.time).map { ArchiveInfo(id: s.id, name: s.short_id ?? String(s.id.prefix(8)), date: $0, host: s.hostname) }
         }.sorted { $0.date > $1.date }
     }
 
