@@ -244,6 +244,8 @@ struct RestoreView: View {
         do {
             if archivesKey != key.disk {
                 loading = "Reading the list of backups…"
+                // The list of versions can still be stopping when the disks change.
+                while !c.activity.isIdle { try await Task.sleep(for: .milliseconds(200)) }
                 let list = try await c.archives(for: disk)
                 try Task.checkCancellation()
                 archives = list

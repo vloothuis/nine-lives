@@ -19,6 +19,10 @@ struct VersionsSheet: View {
 
     private var version: ItemVersion? { list?.versions.first { $0.id == selected } }
 
+    private func unreadable(_ list: VersionList) -> String {
+        list.unreadable == 1 ? "1 backup" : "\(list.unreadable.formatted()) backups"
+    }
+
     private var severalMacs: Bool { Set(list?.versions.map(\.newest.host) ?? []).count > 1 }
 
     var body: some View {
@@ -39,7 +43,7 @@ struct VersionsSheet: View {
     @ViewBuilder private var content: some View {
         if let list, list.versions.isEmpty {
             ContentUnavailableView("No versions found", systemImage: "clock.arrow.circlepath",
-                                   description: Text(list.unreadable > 0 ? "\(list.unreadable.formatted()) backups could not be read." : "No backup on this disk has this item."))
+                                   description: Text(list.unreadable > 0 ? "\(unreadable(list)) could not be read." : "No backup on this disk has this item."))
         } else if let list {
             Table(list.versions, selection: $selected) {
                 TableColumn("Date Modified") { Text($0.item.modified?.formatted(date: .abbreviated, time: .shortened) ?? "Unknown") }
@@ -52,7 +56,7 @@ struct VersionsSheet: View {
                 TableColumn("In Backups") { Text(Self.period($0)).foregroundStyle(.secondary) }
             }
             if list.unreadable > 0 {
-                Label("\(list.unreadable) \(list.unreadable == 1 ? "backup" : "backups") could not be read, so versions may be missing.",
+                Label("\(unreadable(list)) could not be read, so versions may be missing.",
                       systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
         } else if let error {
