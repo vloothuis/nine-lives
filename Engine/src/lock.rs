@@ -62,7 +62,9 @@ fn clock() -> Duration {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: a valid pointer; this clock always exists on macOS.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &raw mut t) };
-    Duration::new(t.tv_sec.unsigned_abs(), u32::try_from(t.tv_nsec).unwrap_or_default())
+    // Tests go back in time, which must also work on a computer that has just started.
+    let extra = if cfg!(test) { 24 * 60 * 60 } else { 0 };
+    Duration::new(t.tv_sec.unsigned_abs() + extra, u32::try_from(t.tv_nsec).unwrap_or_default())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -549,7 +551,7 @@ mod tests {
 
     fn sleep_long(l: &Lock) {
         l.gate.lock().unwrap().since = Duration::ZERO;
-        assert!(l.stale(&l.gate.lock().unwrap()), "the Mac must be up for longer than the stale time");
+        assert!(l.stale(&l.gate.lock().unwrap()));
     }
 
     impl Lock {
