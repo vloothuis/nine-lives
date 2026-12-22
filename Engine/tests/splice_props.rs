@@ -239,6 +239,41 @@ fn case_dir() -> PathBuf {
     src
 }
 
+fn splice(src: &Path, parent: &str, changed: &[PathBuf]) -> Summary {
+    let list = src.parent().unwrap().join("changed");
+    let text: String = changed.iter().map(|p| format!("{}\n", p.display())).collect();
+    fs::write(&list, text).unwrap();
+    engine(&["splice", "--parent", parent, "--changed", list.to_str().unwrap()], src)
+}
+
+/// A folder deep below `top` changes while `change` takes `top` out of the backup.
+fn change_below_removed(change: impl Fn(&Path)) {
+    let src = case_dir();
+    let deep = src.join("top/mid/deep");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("old"), b"old").unwrap();
+    fs::write(src.join("stays"), b"stays").unwrap();
+    let parent = engine(&["backup", "--force"], &src).snapshot;
+    fs::write(deep.join("new"), b"new content").unwrap();
+    change(&src);
+    let s = splice(&src, &parent, &[src.clone(), deep]);
+    let f = engine(&["backup", "--force"], &src);
+    assert_eq!((s.tree, s.files, s.bytes), (f.tree, f.files, f.bytes));
+}
+
+#[test]
+fn change_below_newly_excluded_folder() {
+    change_below_removed(|src| fs::write(src.join(".nobackup"), b"").unwrap());
+}
+
+#[test]
+fn change_below_folder_replaced_by_link() {
+    change_below_removed(|src| {
+        fs::rename(src.join("top"), src.parent().unwrap().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", src.join("top")).unwrap();
+    });
+}
+
 fn check(start: &[Op], rounds: &[Vec<Op>]) -> Result<(), TestCaseError> {
     let src = case_dir();
     for o in start {
@@ -249,10 +284,7 @@ fn check(start: &[Op], rounds: &[Vec<Op>]) -> Result<(), TestCaseError> {
         let mut changed: Vec<PathBuf> = ops.iter().flat_map(|o| apply(&src, o)).collect();
         changed.sort();
         changed.dedup();
-        let list = src.parent().unwrap().join("changed");
-        let text: String = changed.iter().map(|p| format!("{}\n", p.display())).collect();
-        fs::write(&list, text).unwrap();
-        let s = engine(&["splice", "--parent", &parent, "--changed", list.to_str().unwrap()], &src);
+        let s = splice(&src, &parent, &changed);
         let f = engine(&["backup", "--force"], &src);
         prop_assert_eq!(&s.tree, &f.tree, "root tree after round {}: splice {} and full {} of {}", round, s.snapshot, f.snapshot, src.display());
         prop_assert_eq!((s.files, s.bytes), (f.files, f.bytes), "totals after round {}", round);

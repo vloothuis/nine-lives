@@ -143,6 +143,13 @@ impl Stored {
     }
 }
 
+/// The folders from just below `root` down to `path`, `path` included.
+fn below(root: &Path, path: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = path.ancestors().take_while(|a| *a != root).map(Path::to_path_buf).collect();
+    v.reverse();
+    v
+}
+
 struct Change {
     path: PathBuf,
     recursive: bool,
@@ -190,9 +197,21 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
     //    the parent. This covers new folders, renames, deletions and folders replaced by files.
     let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
     let mut recursive_roots: Vec<PathBuf> = Vec::new();
+    let mut real: HashSet<PathBuf> = HashSet::new();
     for c in read_changes(changes, &roots)? {
         let root = roots.iter().find(|r| c.path.starts_with(r)).expect("checked");
         let mut d = c.path.clone();
+        // A link above the folder can lead to a folder elsewhere, which is not in the backup.
+        for a in below(root, &c.path) {
+            if real.contains(&a) {
+                continue;
+            }
+            if !std::fs::symlink_metadata(&a).is_ok_and(|m| m.is_dir()) {
+                d = a;
+                break;
+            }
+            _ = real.insert(a);
+        }
         loop {
             let on_disk = std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir());
             if on_disk && old.subtree(repo, &d)?.is_some() {
@@ -211,17 +230,29 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
     }
     let recursive = |p: &Path| recursive_roots.iter().any(|r| p.starts_with(r));
 
-    // 2. Changed folders that are now excluded or unreadable are removed. Nothing below them is
-    //    rebuilt. A folder that fails only because the Mac is busy keeps its parent's tree.
+    // 2. Changed folders that are now excluded or unreadable are removed, and so is an excluded
+    //    folder above a changed one. Nothing below them is rebuilt. A folder that fails only because the Mac is busy keeps its parent's tree.
     let mut removed: BTreeSet<PathBuf> = BTreeSet::new();
     let mut kept: BTreeSet<PathBuf> = BTreeSet::new();
     let mut listed: HashMap<PathBuf, Vec<crate::walk::Entry>> = HashMap::new();
+    let mut included: HashSet<PathBuf> = HashSet::new();
     for d in &changed {
         if removed.iter().any(|r| d.starts_with(r)) {
             continue;
         }
-        if !roots.contains(d) && walker.excluded(d) {
-            _ = removed.insert(d.clone());
+        let root = roots.iter().find(|r| d.starts_with(r)).expect("checked");
+        let excluded = below(root, d).into_iter().find(|a| {
+            if included.contains(a) {
+                return false;
+            }
+            let excluded = walker.excluded(a);
+            if !excluded {
+                _ = included.insert(a.clone());
+            }
+            excluded
+        });
+        if let Some(a) = excluded {
+            _ = removed.insert(a);
             continue;
         }
         match walker.list(d) {
