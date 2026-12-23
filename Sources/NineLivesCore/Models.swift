@@ -292,6 +292,15 @@ public struct RemoteServer: Codable, Equatable, Sendable {
     public static var defaultPath: String { "nine-lives/\(Machine.folderName)" }
 }
 
+/// A check that stopped before it could say anything about the backups.
+public struct CheckFailure: Codable, Equatable, Sendable {
+    public var date: Date
+    public var message: String
+    public var details: String?
+    /// The raw value of a `BackupProblem`, kept as text so unknown values stay readable.
+    public var problem: String?
+}
+
 public struct KnownDisk: Codable, Identifiable, Equatable, Sendable {
     /// The volume UUID.
     public var id: String
@@ -327,6 +336,8 @@ public struct KnownDisk: Codable, Identifiable, Equatable, Sendable {
     public var incremental: IncrementalState?
     /// Set when the last backup stopped because the location was full.
     public var outOfSpace: Bool?
+    /// Why the last check could not run. Cleared by the next finished check or good backup.
+    public var checkFailure: CheckFailure?
 
     public var isRemote: Bool { remote != nil }
     public var needsMigration: Bool { format != .restic }
@@ -372,6 +383,8 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
     public var messages: [String]
     /// Technical output of a failure, shown on request.
     public var details: String?
+    /// The raw value of the `BackupProblem` behind a failure, kept as text so unknown values stay readable.
+    public var problem: String?
     public var trigger: BackupTrigger
     /// Nil for records written by older versions.
     public var kind: Kind?
@@ -401,7 +414,7 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, diskID, diskName, start, end, outcome, archiveName, stats, messages, details, trigger, kind
+        case id, diskID, diskName, start, end, outcome, archiveName, stats, messages, details, problem, trigger, kind
         case folderIndexSnapshot, fullDiskAccess, skipped, repeats, skippedSince
     }
 
@@ -419,6 +432,7 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
         stats = try c.decodeIfPresent(ArchiveStats.self, forKey: .stats)
         messages = try c.decode([String].self, forKey: .messages)
         details = try c.decodeIfPresent(String.self, forKey: .details)
+        problem = try c.decodeIfPresent(String.self, forKey: .problem)
         trigger = try c.decode(BackupTrigger.self, forKey: .trigger)
         kind = try c.decodeIfPresent(Kind.self, forKey: .kind)
         folderIndexSnapshot = try c.decodeIfPresent(String.self, forKey: .folderIndexSnapshot)
@@ -440,6 +454,7 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
         try c.encodeIfPresent(stats, forKey: .stats)
         try c.encode(messages, forKey: .messages)
         try c.encodeIfPresent(details, forKey: .details)
+        try c.encodeIfPresent(problem, forKey: .problem)
         try c.encode(trigger, forKey: .trigger)
         try c.encodeIfPresent(kind, forKey: .kind)
         try c.encodeIfPresent(folderIndexSnapshot, forKey: .folderIndexSnapshot)

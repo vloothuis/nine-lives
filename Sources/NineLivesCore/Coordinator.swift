@@ -44,9 +44,9 @@ public enum Activity: Equatable, Sendable {
 public enum OverallStatus: Equatable, Sendable {
     case needsSetup
     case running(String)
-    case ok(Date)
-    case warning(String)
-    case error(String)
+    case ok
+    /// There are notices.
+    case attention
 }
 
 /// Owns app state and decides when to back up. All restic work runs in engine tasks.
@@ -76,6 +76,8 @@ public final class BackupCoordinator {
     @ObservationIgnored public var onFullDiskAccessLost: (() -> Void)?
 
     @ObservationIgnored private var announcedFindings: Set<String> = []
+    /// When a check last could not run, so an automatic one does not repeat after every backup.
+    @ObservationIgnored private var checkStopped: [String: Date] = [:]
     @ObservationIgnored private let store: StateStore
     @ObservationIgnored private let secrets: SecretStore
     @ObservationIgnored private let notifier = Notifier()
@@ -402,6 +404,8 @@ public final class BackupCoordinator {
     public func tick() {
         let now = Date()
         checkFullDiskAccess()
+        // restic may have been installed since.
+        if engine == nil { rebuildEngine() }
         remindIfStale(now: now)
         guard activity.isIdle, engine != nil else { return }
         let power = PowerState.current()
@@ -420,7 +424,7 @@ public final class BackupCoordinator {
         }
         for disk in state.disks where isConnected(disk) && mayRunScheduled(disk) && disk.lastFailure == nil {
             if Policy.isVerificationDue(last: disk.lastVerification, now: now, everyDays: state.settings.verifyEveryDays),
-               disk.lastBackup != nil {
+               disk.lastBackup != nil, mayCheckAgain(disk.id) {
                 if disk.isRemote {
                     probeThenRun(disk) { $0.startVerification(diskID: disk.id) }
                     continue
@@ -429,6 +433,10 @@ public final class BackupCoordinator {
                 return
             }
         }
+    }
+
+    private func mayCheckAgain(_ diskID: String) -> Bool {
+        checkStopped[diskID].map { Date().timeIntervalSince($0) >= 86_400 } ?? true
     }
 
     private func remindIfStale(now: Date) {
@@ -588,6 +596,7 @@ public final class BackupCoordinator {
                 $0.repositoryID = $0.repositoryID ?? result.repositoryID
                 $0.lastFailure = nil
                 $0.outOfSpace = nil
+                $0.checkFailure = nil
                 $0.incremental = result.incremental
                 if let volume {
                     $0.capacity = volume.totalCapacity
@@ -609,6 +618,7 @@ public final class BackupCoordinator {
                 record.messages = [trigger == .manual
                     ? "The connection to \(disk.name) dropped. Check that \(disk.name) is on and awake, then try again."
                     : "The connection to \(disk.name) dropped, so this backup did not finish. Nine Lives tries again when \(disk.name) is reachable."]
+                record.problem = BackupProblem.connectionLost.rawValue
                 record.details = Self.details(error)
                 if trigger != .manual { updateDisk(disk.id) { $0.lastFailure = Date() } }
             } else {
@@ -617,6 +627,16 @@ public final class BackupCoordinator {
                 record.details = Self.details(error)
                 // "No space left" can also be about the Mac's own disk.
                 let full = Self.isOutOfSpace(error) && (error is EngineError || (freeSpace(disk) ?? 0) < BackupEngine.comfortableSpace)
+                let problem = Self.isOutOfSpace(error) ? (full ? .locationFull : .macFull) : BackupProblem(error)
+                if Self.isGone(volume) {
+                    // What restic reports about a missing disk, such as a missing backup folder, is not the cause.
+                    record.messages = ["\(disk.name) was disconnected during the backup."]
+                } else {
+                    record.problem = problem?.rawValue
+                    if problem == .macFull {
+                        record.messages = ["This Mac is almost out of disk space, so the backup could not finish."]
+                    }
+                }
                 updateDisk(disk.id) {
                     if full { $0.outOfSpace = true }
                     if full || trigger == .scheduled { $0.lastFailure = Date() }
@@ -634,7 +654,8 @@ public final class BackupCoordinator {
         if record.outcome == .success || record.outcome == .warning, !ejected {
             // Verification runs right after a backup when it is due and the disk is still connected.
             if let d = self.disk(disk.id),
-               Policy.isVerificationDue(last: d.lastVerification, now: Date(), everyDays: state.settings.verifyEveryDays) {
+               Policy.isVerificationDue(last: d.lastVerification, now: Date(), everyDays: state.settings.verifyEveryDays),
+               mayCheckAgain(d.id) {
                 startVerification(diskID: d.id, byUser: trigger == .manual)
             }
         }
@@ -741,28 +762,45 @@ public final class BackupCoordinator {
                         if case .verifying(let id, _) = self?.activity { self?.activity = .verifying(diskID: id, text) }
                     }
                 }
-                updateDisk(diskID) { $0.lastVerification = summary }
+                // A disk that disappears during a check gives errors that say nothing about its backups.
+                if !summary.passed, Self.isGone(volume) { throw EngineError.diskNotConnected(disk.name) }
+                checkStopped[diskID] = nil
+                updateDisk(diskID) { $0.lastVerification = summary; $0.checkFailure = nil }
                 if !summary.passed {
                     notifier.post(title: "Backup check found a problem", body: summary.problems.first ?? "Open Nine Lives for details.",
                                   id: "verify-\(diskID)", sound: true)
                 }
-            } catch {
+            } catch let failure {
+                let error = Self.checkError(failure, volume: volume, disk: disk)
                 if Task.isCancelled || error is CancellationError {
                     // Stopped: the previous result stays.
                 } else if disk.isRemote, Self.isConnectionLost(error) {
                     // The check learned nothing about the backups, so the previous result stays and the check
                     // stays due. A scheduled check waits like a skipped backup; the next good backup starts it.
                     backupLog.info("Check of \(disk.name, privacy: .private) stopped: connection lost")
-                    if byUser {
-                        notifier.post(title: "The check did not finish",
-                                      body: "The connection to \(disk.name) dropped. Check that \(disk.name) is on and awake, then try again.",
-                                      id: "verify-\(diskID)", sound: false)
-                    } else {
-                        updateDisk(diskID) { $0.lastFailure = Date() }
+                    let message = "The connection to \(disk.name) dropped. Check that \(disk.name) is on and awake, then try again."
+                    updateDisk(diskID) {
+                        $0.checkFailure = CheckFailure(date: Date(), message: message, details: Self.details(error),
+                                                       problem: BackupProblem.connectionLost.rawValue)
+                        if !byUser { $0.lastFailure = Date() }
                     }
+                    if byUser {
+                        notifier.post(title: "The check did not finish", body: message, id: "verify-\(diskID)", sound: false)
+                    }
+                } else if Self.preventsCheck(error, remote: disk.isRemote) {
+                    checkStopped[diskID] = Date()
+                    // A check writes its test files on this Mac, not on the backup location.
+                    let macFull = Self.isOutOfSpace(error)
+                    let message = macFull ? "This Mac is almost out of disk space, so the check could not finish." : Self.friendly(error)
+                    updateDisk(diskID) {
+                        $0.checkFailure = CheckFailure(date: Date(), message: message, details: Self.details(error),
+                                                       problem: (macFull ? .macFull : BackupProblem(error))?.rawValue)
+                        if !byUser { $0.lastFailure = Date() }
+                    }
+                    notifier.post(title: "The check did not finish", body: message, id: "verify-\(diskID)", sound: byUser)
                 } else {
                     let summary = VerificationSummary(date: Date(), repositoryOK: false, filesRestored: 0, problems: [Self.friendly(error)])
-                    updateDisk(diskID) { $0.lastVerification = summary }
+                    updateDisk(diskID) { $0.lastVerification = summary; $0.checkFailure = nil }
                 }
             }
             activity = .idle
@@ -875,7 +913,10 @@ public final class BackupCoordinator {
     public var currentResults: [BackupRecord] {
         var running: String?
         if case .backingUp(let id, _) = activity { running = id }
-        return Self.currentResults(history: state.history, disks: state.disks.map(\.id), running: running)
+        // A disk that was forgotten and added again starts fresh.
+        let added = Dictionary(state.disks.map { ($0.id, $0.addedAt) }, uniquingKeysWith: { a, _ in a })
+        let history = state.history.filter { $0.end >= added[$0.diskID] ?? .distantFuture }
+        return Self.currentResults(history: history, disks: state.disks.map(\.id), running: running)
     }
 
     /// The latest finished backup of each known disk that left messages, newest first. A cancelled or
@@ -891,6 +932,57 @@ public final class BackupCoordinator {
         return out
     }
 
+    /// What the user has to do now, most serious first.
+    public var notices: [Notice] {
+        var backingUp = false
+        if case .backingUp = activity { backingUp = true }
+        return Notice.list(.init(
+            now: Date(), disks: state.disks, history: state.history,
+            connected: Set(state.disks.filter(isConnected).map(\.id)),
+            full: Set(state.disks.filter { isConnected($0) && isFull($0) }.map(\.id)),
+            interrupted: keepsSkipping, engineMissing: !engineAvailable, fullDiskAccessLost: fullDiskAccessLost,
+            backingUp: backingUp, scheduled: state.settings.intervalMinutes > 0,
+            remindAfterDays: state.settings.remindAfterDays))
+    }
+
+    /// Whether any disk has a recent backup.
+    public var staleness: Policy.Staleness {
+        Policy.staleness(disks: state.disks, now: Date(), remindAfterDays: state.settings.remindAfterDays)
+    }
+
+    /// The disks in the order the app shows them.
+    public var disksByActivity: [KnownDisk] {
+        Policy.byRecentActivity(state.disks, history: state.history, busy: busyDiskID)
+    }
+
+    /// The disk that is being backed up or checked.
+    public var busyDiskID: String? {
+        switch activity {
+        case .backingUp(let id, _), .verifying(let id, _): id
+        case .idle, .working, .restoring: nil
+        }
+    }
+
+    /// The last result of a disk, when it left messages and still applies.
+    public func currentResult(of disk: KnownDisk) -> BackupRecord? { currentResults.first { $0.diskID == disk.id } }
+
+    /// True when another disk was backed up after this failure and there is nothing left to do about it.
+    public func isSuperseded(_ r: BackupRecord) -> Bool {
+        !notices.contains { $0.diskID == r.diskID } && state.disks.contains { $0.id != r.diskID && ($0.lastBackup ?? .distantPast) > r.end }
+    }
+
+    /// The command that makes the app forget the identity of a server that was reinstalled.
+    public func forgetIdentityCommand(for server: RemoteServer) async -> String {
+        Self.forgetIdentityCommand(target: await ServerReachability.resolve(server), knownHosts: sshKeys.knownHosts.path)
+    }
+
+    /// ssh stores an identity under the alias, or else the real host name and port, from the user's ssh config.
+    nonisolated static func forgetIdentityCommand(target: ServerReachability.Target, knownHosts: String) -> String {
+        func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let host = target.hostKeyAlias ?? (target.port == 22 ? target.host : "[\(target.host)]:\(target.port)")
+        return "ssh-keygen -R \(q(host)) -f \(q(knownHosts))"
+    }
+
     public var status: OverallStatus {
         if state.disks.isEmpty { return .needsSetup }
         switch activity {
@@ -898,35 +990,21 @@ public final class BackupCoordinator {
         case .verifying: return .running("Checking backups…")
         case .working(let t): return .running(t)
         case .restoring: return .running("Restoring…")
-        case .idle: break
+        case .idle: return notices.isEmpty && staleness == .fresh ? .ok : .attention
         }
-        if fullDiskAccessLost { return .warning("Full Disk Access is off") }
-        if let last = currentResults.first(where: { $0.outcome == .failed }) {
-            return .error(last.messages.first ?? "The last backup to \(last.diskName) failed.")
-        }
-        if let name = keepsSkipping { return .warning("Backups to \(name) keep getting interrupted") }
-        switch Policy.staleness(disks: state.disks, now: Date(), remindAfterDays: state.settings.remindAfterDays) {
-        case .neverBackedUp: return .warning("No backup yet")
-        case .stale(let d): return .warning("Last backup \(d) days ago")
-        case .fresh: break
-        }
-        if let d = state.disks.first(where: { $0.lastVerification?.passed == false }) {
-            return .warning("The check of \(d.name) found a problem")
-        }
-        return .ok(latestSuccess ?? Date())
     }
 
-    /// Runs skipped in a row before the status shows a warning.
+    /// Runs skipped in a row before there is a notice.
     static let skipsBeforeWarning = 3
 
-    /// The name of a server whose last few runs were all skipped although it answered the probe.
-    var keepsSkipping: String? {
-        state.disks.first { d in
+    /// The servers whose last few runs were all skipped although they answered the probe.
+    var keepsSkipping: Set<String> {
+        Set(state.disks.filter { d in
             // Through a proxy the probe cannot tell whether the server is near, so skips are expected while away.
             // Until the first probe after launch the kind of connection is unknown, and there is no warning.
             d.isRemote && directServers.contains(d.id)
                 && Self.skippedInARow(state.history, diskID: d.id) >= Self.skipsBeforeWarning
-        }?.name
+        }.map(\.id))
     }
 
     /// The attempts since the last finished backup of a disk that lost their connection.
@@ -951,6 +1029,24 @@ public final class BackupCoordinator {
     nonisolated static func isConnectionLost(_ error: Error) -> Bool {
         if case EngineError.serverUnreachable = error { return true }
         return (error as? ResticError)?.isConnectionLost == true
+    }
+
+    /// The check could not run, so it says nothing about the backups. Unknown errors are not in this group.
+    nonisolated static func preventsCheck(_ error: Error, remote: Bool) -> Bool {
+        if error is EngineError || isOutOfSpace(error) { return true }
+        // On a local disk, words like "unexpected EOF" point at damage, not at a dropped connection.
+        if let p = BackupProblem(error), remote || p != .connectionLost { return true }
+        return (error as? ResticError)?.isLockProblem == true
+    }
+
+    /// True when a local disk was mounted at the start and is not any more.
+    nonisolated static func isGone(_ volume: VolumeInfo?) -> Bool {
+        volume.map { !FileManager.default.fileExists(atPath: $0.url.path) } ?? false
+    }
+
+    /// Errors after a disk is unplugged say nothing about its backups, for example that the folder is missing.
+    nonisolated static func checkError(_ error: Error, volume: VolumeInfo?, disk: KnownDisk) -> Error {
+        !(error is CancellationError) && isGone(volume) ? EngineError.diskNotConnected(disk.name) : error
     }
 
     nonisolated static func isOutOfSpace(_ error: Error) -> Bool {

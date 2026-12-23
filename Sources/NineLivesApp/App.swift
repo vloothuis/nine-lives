@@ -134,11 +134,13 @@ struct MenuBarLabel: View {
     let delegate: AppDelegate
 
     var symbol: String {
-        switch coordinator.status {
+        // A problem stays visible while a long backup runs.
+        if !coordinator.notices.isEmpty { return "externaldrive.badge.exclamationmark" }
+        return switch coordinator.status {
         case .needsSetup: "externaldrive.badge.plus"
         case .running: "arrow.triangle.2.circlepath"
         case .ok: "externaldrive.badge.checkmark"
-        case .warning, .error: "externaldrive.badge.exclamationmark"
+        case .attention: "externaldrive.badge.exclamationmark"
         }
     }
 

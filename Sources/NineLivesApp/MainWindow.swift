@@ -9,9 +9,6 @@ struct MainWindow: View {
             OnboardingView()
         } else {
             OverviewView()
-                .overlay(alignment: .bottom) {
-                    if !c.engineAvailable { MissingEngineBanner() }
-                }
         }
     }
 }

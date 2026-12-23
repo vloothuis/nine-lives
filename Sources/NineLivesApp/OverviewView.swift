@@ -7,39 +7,43 @@ struct OverviewView: View {
     @State private var showAddDisk = false
     @State private var collapsedGroups: Set<String> = []
 
+    @State private var freeing: KnownDisk?
+    /// The disk whose card is outlined for a moment after Show Disk.
+    @State private var highlighted: String?
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if c.fullDiskAccessLost { accessLostCard }
-                statusCard
-                if !c.optionalFindings.isEmpty { optionalCard }
-                if case .backingUp(let id, let info) = c.activity { progressCard(id: id, info: info) }
-                if case .verifying(_, let text) = c.activity {
-                    Card { HStack { ProgressView().controlSize(.small); Text(text) } }
-                }
-                if case .working(let text) = c.activity {
-                    Card { HStack { ProgressView().controlSize(.small); Text(text) } }
-                }
-                if case .restoring(let progress) = c.activity {
-                    Card {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Restoring files").font(.headline)
-                            RestoreProgressBar(progress: progress)
+        let notices = c.notices
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if !notices.isEmpty {
+                        NoticeBar(notices: notices, showDisk: { show($0, proxy) }, freeSpace: { freeing = $0 })
+                    }
+                    statusCard(allClear: notices.isEmpty)
+                    if !c.optionalFindings.isEmpty { optionalCard }
+                    if case .working(let text) = c.activity {
+                        Card { HStack { ProgressView().controlSize(.small); Text(text) } }
+                    }
+                    if case .restoring(let progress) = c.activity {
+                        Card {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Restoring files").font(.headline)
+                                RestoreProgressBar(progress: progress)
+                            }
                         }
                     }
-                }
-                if let outcome = c.lastRestore {
-                    Card {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Latest restore").font(.headline)
-                            RestoreOutcomeView(outcome: outcome)
+                    if let outcome = c.lastRestore {
+                        Card {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Latest restore").font(.headline)
+                                RestoreOutcomeView(outcome: outcome)
+                            }
                         }
                     }
+                    if !c.state.disks.isEmpty { DisksSection(highlighted: highlighted, freeing: $freeing) }
                 }
-                notes
-                if !c.state.disks.isEmpty { DisksSection() }
+                .padding(24)
             }
-            .padding(24)
         }
         .navigationTitle("Nine Lives")
         .toolbar {
@@ -53,38 +57,55 @@ struct OverviewView: View {
             }
         }
         .sheet(isPresented: $showAddDisk) { AddDiskSheet() }
+        .sheet(item: $freeing) { disk in FreeSpaceSheet(disk: disk) }
     }
 
     private func openRestore() { openWindow(id: WindowID.restore) }
     private func openActivity() { openWindow(id: WindowID.activity) }
 
-    private var accessLostCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Nine Lives lost Full Disk Access", systemImage: "lock.shield.fill").font(.headline)
-                Text("macOS often turns it off when the app is updated. Until you turn it on again, backups skip Mail, Photos, Safari and other private data.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text("If Nine Lives still shows as on in System Settings, turn it off and on again, or remove it with the minus button and add it again.")
-                    .font(.callout).foregroundStyle(.secondary)
-                HStack {
-                    Button("Open Full Disk Access Settings") { Permissions.openFullDiskAccessSettings() }
-                        .buttonStyle(.borderedProminent)
-                    Button("Check Again") { c.checkFullDiskAccess() }
-                }
-            }
+    private func show(_ id: String, _ proxy: ScrollViewProxy) {
+        withAnimation {
+            proxy.scrollTo(id, anchor: .top)
+            highlighted = id
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            withAnimation { if highlighted == id { highlighted = nil } }
         }
     }
 
-    private var statusCard: some View {
-        Card {
+    /// Says how recent the last backup is. The check mark also needs an empty notice bar.
+    private func statusCard(allClear: Bool) -> some View {
+        let fresh = c.staleness == .fresh
+        return Card {
             HStack(spacing: 16) {
-                StatusSymbol(status: c.status).frame(width: 56)
+                Group {
+                    if c.state.disks.isEmpty {
+                        Image(systemName: "externaldrive.badge.plus").foregroundStyle(.secondary)
+                    } else if allClear && fresh {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    } else {
+                        Image(systemName: "clock").foregroundStyle(.secondary)
+                    }
+                }
+                .font(.system(size: 36)).frame(width: 48).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(statusTitle(c.status)).font(.title2.weight(.semibold))
-                    subtitle
+                    if c.state.disks.isEmpty {
+                        Text(statusTitle(.needsSetup)).font(.title2.weight(.semibold))
+                        Text("Use a USB disk. Nine Lives does the rest.").foregroundStyle(.secondary)
+                    } else if let last = c.latestSuccess {
+                        if allClear && fresh {
+                            Text(statusTitle(.ok)).font(.title2.weight(.semibold))
+                            HStack(spacing: 3) { Text("Last backup"); RelativeDateText(date: last) }.foregroundStyle(.secondary)
+                        } else {
+                            HStack(spacing: 5) { Text("Last backup"); RelativeDateText(date: last) }.font(.title2.weight(.semibold))
+                        }
+                    } else {
+                        Text("No backup yet").font(.title2.weight(.semibold))
+                    }
                 }
                 Spacer()
-                if case .needsSetup = c.status {
+                if c.state.disks.isEmpty {
                     Button("Add Disk…") { showAddDisk = true }.buttonStyle(.borderedProminent).controlSize(.large)
                 }
             }
@@ -153,80 +174,5 @@ struct OverviewView: View {
 
     private func displayPath(_ p: String) -> String {
         p.hasPrefix(NSHomeDirectory()) ? "~" + p.dropFirst(NSHomeDirectory().count) : p
-    }
-
-    @ViewBuilder private var subtitle: some View {
-        switch c.status {
-        case .ok, .warning:
-            if let last = c.latestSuccess {
-                HStack(spacing: 3) { Text("Last backup"); RelativeDateText(date: last) }.foregroundStyle(.secondary)
-            } else {
-                Text("Plug in a backup disk to make your first backup.").foregroundStyle(.secondary)
-            }
-        case .error(let m): Text(m).foregroundStyle(.secondary)
-        case .needsSetup: Text("Use a USB disk. Nine Lives does the rest.").foregroundStyle(.secondary)
-        case .running: EmptyView()
-        }
-    }
-
-    private func progressCard(id: String, info: ProgressInfo) -> some View {
-        Card {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Backing up to \(c.disk(id)?.name ?? "disk")").font(.headline)
-                    Spacer()
-                    if info.lowPriority {
-                        Button("Speed Up") { c.speedUpCurrent() }
-                            .help("Let this backup use more of your Mac. It may slow down other apps until it ends.")
-                    }
-                    Button("Stop") { c.cancelCurrent() }
-                }
-                if let f = info.fraction { ProgressView(value: f) } else { ProgressView().progressViewStyle(.linear) }
-                TimelineView(.periodic(from: .now, by: 30)) { t in
-                    Text(Fmt.backupStatus(info, now: t.date)).font(.callout)
-                }
-                Text(info.sentBytes > 0
-                     ? "\(info.files.formatted()) files · \(Fmt.bytes(info.bytes)) checked · \(Fmt.bytes(info.sentBytes)) sent"
-                     : "\(info.files.formatted()) files · \(Fmt.bytes(info.bytes)) checked")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text(info.currentPath).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
-            }
-        }
-    }
-
-    @ViewBuilder private var notes: some View {
-        ForEach(c.currentResults) { r in result(r) }
-    }
-
-    /// The messages of one disk's latest backup, with the disk and the time it ended.
-    private func result(_ r: BackupRecord) -> some View {
-        let when = r.end.formatted(date: .abbreviated, time: .shortened)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(r.outcome == .failed ? "Backup to \(r.diskName) failed" : "Notes from the backup to \(r.diskName)")
-                    .font(.headline)
-                Text(when).font(.callout).foregroundStyle(.secondary)
-            }
-            Card {
-                VStack(alignment: .leading, spacing: 6) {
-                    if r.outcome == .failed, let m = r.messages.first {
-                        ErrorBox(error: ShownError(m, details: r.details))
-                    } else {
-                        let groups = c.noteGroups(for: r)
-                        ForEach(groups.prefix(5)) { g in NoteRow(group: g, record: r) }
-                        if groups.count > 5 {
-                            HStack(spacing: 4) {
-                                Text("And \(groups.count - 5) more.")
-                                Button("Show in Activity", action: openActivity).buttonStyle(.link)
-                            }
-                            .font(.callout).foregroundStyle(.secondary)
-                        }
-                        if groups.isEmpty {
-                            Text("Some files changed or disappeared while the backup ran. This is normal.").font(.callout)
-                        }
-                    }
-                }
-            }
-        }
     }
 }

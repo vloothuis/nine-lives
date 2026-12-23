@@ -226,6 +226,13 @@ func fakeVolume(at url: URL, encrypted: Bool) -> VolumeInfo {
         #expect(summary.passed)
         #expect(summary.filesRestored >= 1)
 
+        // A lock cannot be written on a read-only disk, but its backups can be checked.
+        let locks = volume.url.appendingPathComponent(known.repoFolder).appendingPathComponent("locks")
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locks.path)
+        let readOnly = try await engine.verify(disk: known, on: volume, status: { _ in })
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locks.path)
+        #expect(readOnly.passed, "\(readOnly.problems)")
+
         // A second run keeps one archive per hour window; both exist before pruning rules apply.
         _ = try await engine.runBackup(disk: known, on: volume, settings: settings, progress: { _ in })
     }
