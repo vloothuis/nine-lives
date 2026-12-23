@@ -49,6 +49,18 @@ public enum Policy {
         }
     }
 
+    /// The busy disk first, then the disks by their latest attempt, good or not. For display only.
+    public static func byRecentActivity(_ disks: [KnownDisk], history: [BackupRecord], busy: String?) -> [KnownDisk] {
+        var latest: [String: Date] = [:]
+        for r in history { latest[r.diskID] = max(latest[r.diskID] ?? .distantPast, r.end) }
+        func date(_ d: KnownDisk) -> Date { max(latest[d.id] ?? .distantPast, d.lastBackup ?? .distantPast, d.addedAt) }
+        return disks.enumerated().sorted { a, b in
+            if (a.element.id == busy) != (b.element.id == busy) { return a.element.id == busy }
+            let x = date(a.element), y = date(b.element)
+            return x == y ? a.offset < b.offset : x > y
+        }.map(\.element)
+    }
+
     public static func canRunOnPower(onBattery: Bool, percent: Int?, pauseOnLowBattery: Bool) -> Bool {
         guard pauseOnLowBattery, onBattery else { return true }
         return (percent ?? 100) >= 20

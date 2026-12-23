@@ -48,6 +48,9 @@ public struct ResticError: LocalizedError, Sendable {
         ])
     }
 
+    /// The operating system refused access to the backup location, for example after its disk was disconnected.
+    public var isAccessDenied: Bool { !isAuthenticationFailure && mentions(["permission denied (os error 13)"]) }
+
     /// ssh worked but the server does not offer SFTP.
     public var isSFTPMissing: Bool { mentions(["subsystem request failed"]) }
 
@@ -56,14 +59,21 @@ public struct ResticError: LocalizedError, Sendable {
     /// A short sentence for people. Technical output is in `details`.
     public var summary: String {
         if isWrongPassphrase { return "The saved passphrase does not match." }
+        if isRepositoryMissing { return "The backup folder is missing." }
         if isOutOfSpace { return "The backup location is full." }
         if isSFTPMissing { return "The server does not offer SFTP, which Nine Lives needs." }
         if isAuthenticationFailure { return "The server did not accept the Nine Lives key." }
+        if isHostKeyProblem { return "The identity of the server changed." }
         if isConnectionProblem { return "Could not reach the server." }
         if isChangedDuringSleep { return "Another computer changed the backups while this Mac slept." }
+        if isAccessDenied { return "Nine Lives was denied access while it saved the backup." }
+        // From versions before the engine could continue after a long sleep. Kept for stored failures.
+        if mentions(["repository lock could not be refreshed in time"]) {
+            return "The backup was interrupted for too long, so it was not saved."
+        }
         let lines = everything.filter { !$0.isEmpty }
         if lines.count == 1, let one = lines.first, one.count <= 160 { return one.replacingOccurrences(of: "Fatal: ", with: "") }
-        return "restic reported an error (code \(exitCode))."
+        return "The backup engine reported an error (code \(exitCode))."
     }
 
     /// The full technical output, for the Details view and for copying.

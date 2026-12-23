@@ -90,8 +90,7 @@ struct StatusSymbol: View {
         case .needsSetup: Image(systemName: "externaldrive.badge.plus").font(.system(size: size)).foregroundStyle(.secondary)
         case .running: ProgressView().controlSize(.large)
         case .ok: Image(systemName: "checkmark.circle.fill").font(.system(size: size)).foregroundStyle(.green)
-        case .warning: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: size)).foregroundStyle(.orange)
-        case .error: Image(systemName: "xmark.octagon.fill").font(.system(size: size)).foregroundStyle(.red)
+        case .attention: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: size)).foregroundStyle(.orange)
         }
     }
 }
@@ -101,8 +100,7 @@ func statusTitle(_ status: OverallStatus) -> String {
     case .needsSetup: "Set up your first backup disk"
     case .running(let t): t
     case .ok: "Your Mac is backed up"
-    case .warning(let t): t
-    case .error: "The last backup failed"
+    case .attention: "Nine Lives needs your attention"
     }
 }
 

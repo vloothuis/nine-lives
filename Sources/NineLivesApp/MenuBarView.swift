@@ -19,6 +19,18 @@ struct MenuBarView: View {
                 }
             }
 
+            ForEach(c.notices) { n in
+                Button { show(WindowID.main) } label: {
+                    Label { Text(verbatim: n.title).lineLimit(2).multilineTextAlignment(.leading) } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(n.isSevere ? .red : .orange)
+                    }
+                    .font(.callout)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open Nine Lives")
+            }
+
             if case .backingUp(let id, let info) = c.activity {
                 VStack(alignment: .leading, spacing: 4) {
                     if let f = info.fraction { ProgressView(value: f) } else { ProgressView().progressViewStyle(.linear) }
@@ -39,7 +51,7 @@ struct MenuBarView: View {
 
             if !c.state.disks.isEmpty {
                 Divider()
-                ForEach(c.state.disks) { disk in
+                ForEach(c.disksByActivity) { disk in
                     HStack {
                         Image(systemName: disk.symbol(connected: c.isConnected(disk)))
                             .foregroundStyle(c.isConnected(disk) ? Color.accentColor : .secondary)

@@ -18,15 +18,17 @@ struct ShownError: Equatable {
 
 struct ErrorBox: View {
     let error: ShownError
+    /// For a problem that no longer needs attention.
+    var muted = false
     @State private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(error.summary, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red).font(.callout)
+                .foregroundStyle(muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red)).font(.callout)
             if let details = error.details {
                 HStack(spacing: 10) {
-                    Button(expanded ? "Hide Details" : "Show Details") { expanded.toggle() }
+                    Button(expanded ? "Hide Technical Details" : "Show Technical Details") { expanded.toggle() }
                     Button("Copy") { copy(details) }
                 }
                 .buttonStyle(.link).font(.caption)

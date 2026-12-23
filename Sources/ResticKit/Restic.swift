@@ -484,6 +484,12 @@ public final class Restic: Sendable {
     public func check(repo: ResticRepo, readDataSubset: String? = nil) async throws -> CheckResult {
         var args = ["check"]
         if let readDataSubset { args.append("--read-data-subset=" + readDataSubset) }
+        let arguments = args
+        // A read-only or full disk cannot hold a lock, but it can be checked.
+        return try await withoutLockIfNeeded { try await self.runCheck(arguments + $0, repo: repo) }
+    }
+
+    private func runCheck(_ args: [String], repo: ResticRepo) async throws -> CheckResult {
         let e = try await execute(args, repo: repo)
         switch e.exit {
         case .success: return CheckResult(passed: true, messages: [])
@@ -491,7 +497,7 @@ public final class Restic: Sendable {
         case .cancelled: throw CancellationError()
         case .failure:
             let err = e.logs.error(exitCode: e.code)
-            if err.isLockProblem || err.isWrongPassphrase || err.isConnectionProblem || err.isConnectionLost { throw err }
+            if err.isLockProblem || err.isLockUnwritable || err.isOutOfSpace || err.isWrongPassphrase || err.isConnectionProblem || err.isConnectionLost { throw err }
             return CheckResult(passed: false, messages: err.messages)
         }
     }

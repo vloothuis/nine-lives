@@ -10,6 +10,8 @@ public enum ServerReachability {
         public var port: Int
         /// True when ssh goes through a proxy or jump host, so a direct connection says nothing.
         public var viaProxy: Bool
+        /// The name under which ssh stores the server's identity, when the config sets one.
+        public var hostKeyAlias: String?
     }
 
     /// Checks the server the way ssh would reach it, so host aliases from `~/.ssh/config` work.
@@ -35,7 +37,7 @@ public enum ServerReachability {
         return parse(sshConfig: String(decoding: result.stdout, as: UTF8.self), fallback: fallback)
     }
 
-    /// Reads `hostname`, `port`, `proxyjump` and `proxycommand` from `ssh -G` output.
+    /// Reads `hostname`, `port`, `hostkeyalias`, `proxyjump` and `proxycommand` from `ssh -G` output.
     public static func parse(sshConfig: String, fallback: Target) -> Target {
         var target = fallback
         for line in sshConfig.split(separator: "\n") {
@@ -43,6 +45,7 @@ public enum ServerReachability {
             guard parts.count == 2 else { continue }
             switch parts[0].lowercased() {
             case "hostname": target.host = parts[1]
+            case "hostkeyalias": target.hostKeyAlias = parts[1]
             case "port": target.port = Int(parts[1]) ?? target.port
             case "proxyjump", "proxycommand": if parts[1].lowercased() != "none" { target.viaProxy = true }
             default: break

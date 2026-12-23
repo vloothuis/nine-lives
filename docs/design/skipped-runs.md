@@ -34,7 +34,8 @@ without a backup, and a server that keeps dropping the connection while it answe
    notification is posted. A skip directly after a skip of the same server, with no other run in between, merges into that record. The record keeps a count and the time of the
    first skip. Other scheduled server failures now post a notification, because
    they need the user.
-3. **Status ignores skipped runs.** The overall status and the "What went wrong" card use the
+3. **Status ignores skipped runs.** (The notice bar and disk cards replaced this status and card, see
+   [disk-cards.md](disk-cards.md). The rules below still apply.) The overall status and the "What went wrong" card use the
    newest run that was not skipped. When the last three runs to a server were all skipped, the
    status shows a warning: "Backups to pi keep getting interrupted". The next good backup
    clears it. Servers reached through a proxy or jump host get no warning: their probe always

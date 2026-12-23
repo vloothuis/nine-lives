@@ -818,6 +818,10 @@ public final class BackupEngine: Sendable {
                 let temp = FileManager.default.temporaryDirectory.appendingPathComponent("NineLives-verify-\(UUID().uuidString)")
                 defer { try? FileManager.default.removeItem(at: temp) }
                 let failed = try await restic.restore(repo: repo, snapshot: latest.id, paths: sample.map(\.path), destination: temp)
+                // The test files are written on this Mac, so a full Mac says nothing about the backups.
+                if let full = failed.first(where: { ResticError(exitCode: 1, messages: [$0.message]).isOutOfSpace }) {
+                    throw ResticError(exitCode: 1, messages: [full.message])
+                }
                 let bad = Set(failed.filter { !$0.isAttributeOnly }.map { String($0.path.drop { $0 == "/" }) })
                 for entry in sample {
                     let file = temp.appendingPathComponent(entry.path)

@@ -142,7 +142,10 @@ private struct RecordDetail: View {
                     if record.outcome == .skipped {
                         messageList
                     } else if record.outcome == .failed {
-                        section("What went wrong", copy: record.messages.joined(separator: "\n")) { messageList }
+                        section("What went wrong", copy: record.failureText) {
+                            Text(verbatim: record.failureText).font(.callout).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     } else {
                         let groups = c.noteGroups(for: record)
                         if !groups.isEmpty {
