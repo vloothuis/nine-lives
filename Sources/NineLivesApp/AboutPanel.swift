@@ -10,7 +10,7 @@ enum AboutPanel {
 
     /// The commit the app was built from.
     static var build: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
+        Bundle.main.object(forInfoDictionaryKey: "NineLivesCommit") as? String ?? "dev"
     }
 
     static func show() {

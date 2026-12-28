@@ -129,6 +129,20 @@ struct SettingsView: View {
                 Button("Show Data Folder in Finder") { revealInFinder(StateStore.defaultDirectory) }
             }
 
+            if Updates.shared.enabled {
+                Section("Updates") {
+                    @Bindable var updates = Updates.shared
+                    Toggle("Automatically check for updates", isOn: $updates.automatic)
+                    HStack {
+                        Text("Nine Lives " + AboutPanel.version).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(updates.checkTitle) { updates.check() }.disabled(!updates.canCheck)
+                    }
+                    Text("Nine Lives asks before installing an update and waits for active tasks to finish before restarting.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+
             Section("About") {
                 Text("Nine Lives is open source software under the BSD 3-Clause license. Backups are stored with restic, so you can always restore without this app.")
                     .font(.callout).foregroundStyle(.secondary)

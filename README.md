@@ -43,6 +43,12 @@ Starting with version `2026.12.28`, Adaptive Constant B.V. signs Nine Lives and 
 
 Versions are dates, for example `2026.11.22`. **Nine Lives, About** shows the version and build.
 
+## Updates
+
+If you use version `2026.12.28` or earlier, download the latest DMG once and replace the old copy in Applications. Newer versions check GitHub daily while Nine Lives is running. To check now, click the menu bar icon and choose **Check for Updates…**. Turn off scheduled checks in **Settings → Updates**.
+
+Nine Lives uses [Sparkle](https://sparkle-project.org/) to verify the update feed and disk image. You choose when to install. If a backup, restore or verification is running, Nine Lives waits for it to finish before restarting.
+
 ## Under the hood
 
 Nine Lives is a SwiftUI menu bar app that makes [restic](https://restic.net) repositories, and bundles restic 0.20 in the download. Snapshots are made by nl-engine, a Rust tool in `Engine/` built on rustic_core: a quick backup reads again only the folders macOS reports as changed, and a full backup runs when that is not safe and at least every 7 days. restic does restores, checks and clean-up. restic always encrypts. On encrypted disks the repository password is generated and stored in your Keychain and in a file next to the backups. On other disks and on servers it is your recovery passphrase. Servers are reached over SFTP, so they need no extra software.
@@ -70,7 +76,7 @@ Use `NINELIVES_RESTIC` to point at another restic install, and `NINELIVES_ENGINE
 
 ## Not done yet
 
-Disk erase and encrypt helper, consistent APFS snapshots, automatic updates.
+Disk erase and encrypt helper, consistent APFS snapshots.
 
 ## Releasing
 

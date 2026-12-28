@@ -12,7 +12,16 @@
     <key>CFBundleDisplayName</key><string>Nine Lives</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>__VERSION__</string>
-    <key>CFBundleVersion</key><string>__BUILD__</string>
+    <key>CFBundleVersion</key><string>__VERSION__</string>
+    <key>NineLivesCommit</key><string>__BUILD__</string>
+    <key>SUFeedURL</key><string>https://github.com/vloothuis/nine-lives/releases/latest/download/appcast-__ARCH__.xml</string>
+    <key>SUPublicEDKey</key><string>9E/M60oeliTT4CFgLLKiJjKxpoVsRaPXMB0NT4z1Acw=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>86400</integer>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SURequireFeedBundleIdentifier</key><true/>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>

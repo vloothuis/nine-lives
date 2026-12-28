@@ -49,11 +49,19 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
         run: scripts/ci-release.sh
+      - name: Sign and verify Sparkle update
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          : "${SPARKLE_PRIVATE_KEY:?Missing Sparkle signing key}"
+          scripts/appcast.sh
       - uses: actions/upload-artifact@v4
         with:
           name: dmg-${{ matrix.arch }}
           if-no-files-found: error
-          path: dist/NineLives-*
+          path: |
+            dist/NineLives-${{ env.VERSION }}-${{ matrix.arch }}.dmg*
+            dist/appcast-${{ matrix.arch }}.xml
 
   publish:
     needs: [version, build]
@@ -74,6 +82,7 @@ jobs:
         working-directory: assets
         run: |
           for arch in arm64 x86_64; do
+            test -s "appcast-$arch.xml"
             sha256sum --check "NineLives-$VERSION-$arch.dmg.sha256"
           done
       - name: Create release

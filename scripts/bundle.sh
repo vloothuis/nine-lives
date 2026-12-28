@@ -14,14 +14,17 @@ APP="dist/Nine Lives.app"
 # window design. SwiftPM's default build system records the deployment target instead,
 # so set the real SDK version explicitly. Keep 15.0 in sync with Package.swift.
 SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
-FLAGS=(-c release --arch "$ARCH" -Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$SDK_VERSION")
+FLAGS=(-c release -Xlinker -rpath -Xlinker @executable_path/../Frameworks --arch "$ARCH" -Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$SDK_VERSION")
 swift build "${FLAGS[@]}"
 BIN="$(swift build "${FLAGS[@]}" --show-bin-path)/NineLives"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/NineLives"
-sed -e "s/__VERSION__/$VERSION/g" -e "s/__BUILD__/$BUILD/g" Resources/Info.plist > "$APP/Contents/Info.plist"
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$(dirname "$BIN")/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+cp .build/artifacts/sparkle/Sparkle/LICENSE "$APP/Contents/Resources/Sparkle License.txt"
+sed -e "s/__ARCH__/$ARCH/g" -e "s/__VERSION__/$VERSION/g" -e "s/__BUILD__/$BUILD/g" Resources/Info.plist > "$APP/Contents/Info.plist"
 [ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 # Help book, with its search index. Copied before signing so the signature covers it.

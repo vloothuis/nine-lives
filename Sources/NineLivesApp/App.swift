@@ -78,6 +78,10 @@ struct NineLivesApp: App {
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Nine Lives") { AboutPanel.show() }
+                if Updates.shared.enabled {
+                    Button(Updates.shared.checkTitle) { Updates.shared.check() }
+                        .disabled(!Updates.shared.canCheck)
+                }
             }
         }
 
@@ -146,6 +150,7 @@ struct MenuBarLabel: View {
 
     var body: some View {
         Image(systemName: symbol)
+            .onChange(of: coordinator.activity.isIdle) { Updates.shared.resumeIfIdle() }
             .task {
                 delegate.openMainWindow = { openWindow(id: WindowID.main) }
                 coordinator.onFullDiskAccessLost = {
@@ -161,6 +166,7 @@ struct MenuBarLabel: View {
                     }
                 }
                 coordinator.start()
+                Updates.shared.start(coordinator)
                 if !coordinator.state.onboardingComplete || !delegate.launchedAtLogin {
                     openWindow(id: WindowID.main)
                 }
