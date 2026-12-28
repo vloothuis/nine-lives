@@ -36,8 +36,10 @@ The manual is built into the app: choose **Nine Lives Help** in the menu bar pan
 
 1. Download the `.dmg` for your Mac from the [latest release](https://github.com/vloothuis/nine-lives/releases/latest). Pick `arm64` for Apple silicon (M1 and later) or `x86_64` for Intel.
 2. Open it and drag **Nine Lives** to **Applications**.
-3. The app is not notarized yet, so macOS blocks it the first time. Open it once, then go to System Settings, Privacy & Security, scroll down, click **Open Anyway** and confirm. Or run `xattr -dr com.apple.quarantine "/Applications/Nine Lives.app"` in Terminal.
+3. Open **Nine Lives** from **Applications**. If macOS asks you to confirm the download, click **Open**.
 4. For a complete backup, give Nine Lives **Full Disk Access** in System Settings, Privacy & Security.
+
+Starting with version `2026.12.28`, Adaptive Constant B.V. signs Nine Lives and Apple notarizes it.
 
 Versions are dates, for example `2026.11.22`. **Nine Lives, About** shows the version and build.
 

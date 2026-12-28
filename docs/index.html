@@ -36,6 +36,7 @@
   .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
   .btn:hover { filter: brightness(1.06); }
   .fine { color: var(--muted); font-size: 14px; margin-top: 14px; }
+  .fine .extra::before { content: " · "; }
   .shot { margin: 44px auto 0; max-width: 900px; }
   .shot img { width: 100%; height: auto; display: block; border-radius: 12px; box-shadow: 0 24px 60px rgba(30, 20, 80, .28); border: 1px solid var(--line); }
   section { padding: 64px 0 0; }
@@ -59,6 +60,18 @@
   .cta { text-align: center; background: var(--soft); border-radius: 24px; padding: 48px 24px; margin-top: 72px; }
   footer { color: var(--muted); font-size: 14px; text-align: center; padding: 48px 0; }
   footer a { color: var(--muted); }
+  @media (max-width: 600px) {
+    header.top { flex-direction: column; gap: 12px; }
+    header.top nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 12px; }
+    header.top nav a { margin-left: 0; font-size: 14px; }
+    .hero { padding-top: 16px; }
+    .hero img.icon { width: 100px; height: 100px; border-radius: 22px; }
+    .fine .extra { display: block; }
+    .fine br { display: none; }
+    .fine .extra::before { content: none; }
+    .buttons .btn { width: 100%; }
+    .gallery, .features, .steps { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>
 </head>
 <body>
@@ -79,10 +92,11 @@
       <h1>Backups for your Mac that take care of themselves.</h1>
       <p class="lead">Plug in a USB disk, or point Nine Lives at a server. Your files are backed up. If something goes wrong, you get them back.</p>
       <div class="buttons">
-        <a class="btn primary" id="download" href="https://github.com/vloothuis/nine-lives/releases/latest">Download for Mac</a>
-        <a class="btn" href="https://github.com/vloothuis/nine-lives">View on GitHub</a>
+        <a class="btn primary" data-arch="arm64" href="https://github.com/vloothuis/nine-lives/releases/latest">Download for Apple silicon</a>
+        <a class="btn" data-arch="x86_64" href="https://github.com/vloothuis/nine-lives/releases/latest">Download for Intel</a>
       </div>
-      <p class="fine" id="fine">macOS 15 or later · Apple silicon and Intel · free and open source</p>
+      <p class="fine"><span id="version"></span>macOS 15 or later<span class="extra">Free and open source</span><br>
+        Signed by Adaptive Constant B.V.<span class="extra">Notarized by Apple</span></p>
       <div class="shot"><img src="shots/overview.png" alt="Nine Lives window: Your Mac is backed up, with a server and a USB disk" width="900" height="620"></div>
     </div>
 
@@ -120,10 +134,12 @@
 
     <section id="faq">
       <h2>Questions</h2>
-      <details><summary>macOS says it cannot verify the app. What do I do?</summary>
-        <p>Nine Lives is not notarized yet. Open it once, then go to System Settings, Privacy &amp; Security, scroll down, click <b>Open Anyway</b> and confirm. Or run <code>xattr -dr com.apple.quarantine "/Applications/Nine Lives.app"</code> in Terminal.</p></details>
-      <details><summary>Which file do I download?</summary>
-        <p>Use the <code>arm64</code> file for Macs with an M-series chip. Use <code>x86_64</code> for older Intel Macs. Not sure? Apple menu, About This Mac, shows your chip.</p></details>
+      <details><summary>Which download should I choose?</summary>
+        <p>Open the Apple menu and choose <b>About This Mac</b>. If you see an Apple M-series chip, download the Apple silicon version (<code>arm64</code>). If you see an Intel processor, download the Intel version (<code>x86_64</code>).</p></details>
+      <details><summary>How do I install Nine Lives?</summary>
+        <p>Open the downloaded <code>.dmg</code> file, drag <b>Nine Lives</b> to <b>Applications</b>, then open it from there. If macOS asks you to confirm that you want to open an app downloaded from the internet, click <b>Open</b>.</p></details>
+      <details><summary>What if macOS can’t verify Nine Lives?</summary>
+        <p>Starting with version 2026.12.28, Adaptive Constant B.V. signs Nine Lives and Apple notarizes it. If you have an older copy, download the <a href="https://github.com/vloothuis/nine-lives/releases/latest">latest release</a>. If macOS still can’t verify it, don’t open the app. Please <a href="https://github.com/vloothuis/nine-lives/issues">report the problem</a>.</p></details>
       <details><summary>Does it back up everything?</summary>
         <p>It backs up your home folder. To include Mail, Photos and other protected data, give Nine Lives Full Disk Access in System Settings, Privacy &amp; Security. The app guides you through it.</p></details>
       <details><summary>What do I need on my server?</summary>
@@ -135,7 +151,10 @@
     <div class="cta">
       <h2>Give your Mac nine lives.</h2>
       <p class="sub" style="margin-inline:auto">Free, open source, and ready in a minute.</p>
-      <div class="buttons"><a class="btn primary" id="download2" href="https://github.com/vloothuis/nine-lives/releases/latest">Download for Mac</a></div>
+      <div class="buttons">
+        <a class="btn primary" data-arch="arm64" href="https://github.com/vloothuis/nine-lives/releases/latest">Download for Apple silicon</a>
+        <a class="btn" data-arch="x86_64" href="https://github.com/vloothuis/nine-lives/releases/latest">Download for Intel</a>
+      </div>
     </div>
   </main>
 
@@ -148,18 +167,17 @@
 </div>
 
 <script>
-  // Browsers hide the chip type, so the main button gets the Apple silicon file and Intel gets its own link.
+  // Keep the release page as a fallback if GitHub's API is unavailable.
   fetch("https://api.github.com/repos/vloothuis/nine-lives/releases/latest")
-    .then(r => r.ok ? r.json() : Promise.reject())
-    .then(rel => {
-      const find = n => rel.assets.find(a => a.name.endsWith(n + ".dmg"));
-      const arm = find("arm64"), intel = find("x86_64");
-      if (!arm) return;
-      for (const id of ["download", "download2"]) document.getElementById(id).href = arm.browser_download_url;
-      document.getElementById("fine").innerHTML =
-        "Version " + rel.tag_name.replace(/^v/, "") + " for Apple silicon (M1 and later)" +
-        (intel ? ' · <a href="' + intel.browser_download_url + '">Intel Mac</a>' : "") +
-        " · macOS 15 or later · free and open source";
+    .then(response => response.ok ? response.json() : Promise.reject())
+    .then(release => {
+      const version = release.tag_name.replace(/^v/, "");
+      for (const link of document.querySelectorAll("a[data-arch]")) {
+        const name = `NineLives-${version}-${link.dataset.arch}.dmg`;
+        const asset = release.assets.find(file => file.name === name);
+        if (asset) link.href = asset.browser_download_url;
+      }
+      document.getElementById("version").textContent = "Version " + version + " · ";
     })
     .catch(() => {});
 </script>
