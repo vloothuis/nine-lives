@@ -3,6 +3,7 @@
 //! - `backup` walks the sources completely (a full sweep).
 //! - `splice` reads only changed folders and keeps the rest from the parent snapshot.
 //! - `size` adds up the sizes of the repository's files.
+//! - `sample` picks files from a snapshot for a restore test.
 //! - `versions` lists one item in every snapshot that has it.
 //!
 //! See docs/design/backup-engine.md for the design, the protocol and the threat model.
@@ -73,8 +74,8 @@ struct Args {
 
 fn parse_args(raw: Vec<String>) -> Result<Args> {
     let mut it = raw.into_iter();
-    let mut a = Args { command: it.next().context("usage: nl-engine backup|splice|size|versions ...")?, ..Args::default() };
-    if !matches!(a.command.as_str(), "backup" | "splice" | "size" | "versions") {
+    let mut a = Args { command: it.next().context("usage: nl-engine backup|splice|size|sample|versions ...")?, ..Args::default() };
+    if !matches!(a.command.as_str(), "backup" | "splice" | "size" | "sample" | "versions") {
         bail!("unknown command {}", a.command);
     }
     while let Some(arg) = it.next() {
@@ -217,9 +218,8 @@ fn build_filter(args: &Args) -> Result<Filter> {
     Ok(Filter { patterns: PatternList::new(&args.excludes), markers, gitignored, one_file_system: args.one_file_system })
 }
 
-fn summary(out: &Out, repo: &Repo, kind: &str, snap: &SnapshotFile, hard_links_changed: bool) -> Result<()> {
+fn summary(out: &Out, kind: &str, snap: &SnapshotFile, hard_links_changed: bool) {
     let s = snap.summary.clone().unwrap_or_default();
-    let sample = sample::sample(repo, snap.tree)?;
     out.emit(&json!({
         "type": "summary",
         "snapshot_id": snap.id.to_hex().to_string(),
@@ -234,9 +234,7 @@ fn summary(out: &Out, repo: &Repo, kind: &str, snap: &SnapshotFile, hard_links_c
         "data_added_packed": s.data_added_packed,
         "duration": s.backup_duration,
         "hard_links_changed": hard_links_changed,
-        "sample": sample,
     }));
-    Ok(())
 }
 
 /// Prints the total size of the repository's files. Reads only the file list, so it needs no password
@@ -259,6 +257,14 @@ fn run(args: Args) -> Result<()> {
     install_signal_handler()?;
     retry::raise_open_file_limit();
     let out = Out::new(args.command == "backup");
+    if args.command == "sample" {
+        let id = args.parent.as_deref().context("sample needs --parent")?;
+        let repo = open(&args, &out)?.repo.to_indexed_ids()?;
+        let snap = repo.get_snapshot_from_str(id, |_| true)?;
+        out.emit(&json!({"type": "sample", "snapshot_id": snap.id.to_hex().to_string(),
+                         "sample": sample::sample(&repo, snap.tree)?}));
+        return Ok(());
+    }
     if args.command == "versions" {
         let repo = open(&args, &out)?.repo.to_indexed_ids()?;
         return versions::run(&repo, &out, &args.sources[0], &args.tags);
@@ -278,7 +284,7 @@ fn run(args: Args) -> Result<()> {
         }
         *slot = Some(lock.clone());
     }
-    let result = (|| -> Result<(Repo, SnapshotFile, bool)> {
+    let result = (|| -> Result<(SnapshotFile, bool)> {
         let packs = lock.start()?;
         if let Some(dir) = &args.cache_dir {
             trim_cache(&dir.join(repo.config().id.to_hex().as_str()), &packs);
@@ -288,11 +294,11 @@ fn run(args: Args) -> Result<()> {
         if args.command == "backup" {
             let host = args.host.as_deref().context("--host is required")?;
             let done = sweep::run(&repo, walker, &sources, host, &args.tags, args.parent.as_deref(), args.force)?;
-            Ok((repo, done.snap, false))
+            Ok((done.snap, false))
         } else {
             let parent = args.parent.as_deref().expect("checked");
             let done = splice::run(&repo, &walker, parent, args.changed.as_deref().expect("checked"))?;
-            Ok((repo, done.snap, done.hard_links_changed))
+            Ok((done.snap, done.hard_links_changed))
         }
     })();
     let result = result.map_err(|e| lock.restart_reason().unwrap_or(e));
@@ -300,10 +306,9 @@ fn run(args: Args) -> Result<()> {
         drop(l.release());
     }
     drop(lock);
-    let (repo, snap, hard_links_changed) = result?;
-    // The snapshot is saved. Reload the index, which now has the new trees, to pick the sample.
-    let repo = repo.drop_index().to_indexed_ids()?;
-    summary(&out, &repo, &args.command, &snap, hard_links_changed)
+    let (snap, hard_links_changed) = result?;
+    summary(&out, &args.command, &snap, hard_links_changed);
+    Ok(())
 }
 
 /// No repository at the given location. Maps to exit code 10, as in restic.

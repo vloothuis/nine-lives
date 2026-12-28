@@ -9,7 +9,7 @@ Backups should take seconds when little changed, instead of a full walk of the h
 - A periodic *full sweep* walks everything, as backups do today. It catches anything FSEvents missed.
 - Both are done by one program, `nl-engine`, built on rustic_core. Both produce the same snapshot for the
   same files, so a sweep after an incremental backup changes only what really changed.
-- restic stays for everything else: `init`, `snapshots`, `ls`, `restore`, `forget --prune`, `check`,
+- restic stays for everything else: `init`, `snapshots`, `ls`, `restore`, `forget`, `prune`, `check`,
   `unlock`, `cat config` and `stats`. Repositories stay plain restic repositories, readable with restic alone.
 
 ## Why one program for both kinds of backup
@@ -30,6 +30,7 @@ test against it.
 nl-engine backup  --repo R [--ssh-json A] --tag T --host H [--parent ID] [--force] [filters] SOURCE...
 nl-engine splice  --repo R [--ssh-json A] --tag T --host H --parent ID --changed FILE [filters] SOURCE...
 nl-engine size    --repo R [--ssh-json A]
+nl-engine sample  --repo R [--ssh-json A] --parent ID
 nl-engine versions --repo R [--ssh-json A] --tag T -- PATH
 ```
 
@@ -133,14 +134,29 @@ There is one JSON object per line on standard output:
 - `{"type":"folder","path":"/a/b/","items":N}`, for each folder the walker lists. It feeds the folder index.
 - `{"type":"error","path":"...","message":"..."}`, for unreadable files and folders.
 - `{"type":"summary","snapshot_id":"...","kind":"backup|splice","files":N,"bytes":N,"files_new":N,`
-  `"files_changed":N,"data_added":N,"data_added_packed":N,"duration":S,"hard_links_changed":bool,`
-  `"sample":[{"path":"...","size":N}]}`.
+  `"files_changed":N,"data_added":N,"data_added_packed":N,"duration":S,"hard_links_changed":bool}`.
+- `{"type":"sample","snapshot_id":"...","sample":[{"path":"...","size":N}]}` from the sample command.
 
-The sample is up to 50 random regular files (1 byte to 20 MB) from the finished snapshot, picked by a random
-walk down its trees. Verification restores files from it, and it stays correct after a splice. The per-file
-`-vv` parsing in Swift goes away.
+Verification asks for up to 50 regular files (1 byte to 20 MB) by random walks through the latest
+snapshot. This avoids reloading the index after every backup. A matching sample from an older engine
+or restic is still usable. If sampling fails or finds nothing, verification uses the catalog.
+
+### Backup maintenance
+
+Nine Lives applies retention after every backup. It runs a standalone prune every seven days per
+destination, or sooner under space pressure. A standalone prune also reclaims data from earlier
+retention passes when no snapshots expire today. New repositories start the interval at creation.
+Existing repositories with no recorded date are due immediately. Failed pruning leaves the date unchanged.
+
+Full backups and prune runs measure repository size. Quick backups with a previous measurement
+add the packed bytes to that estimate. Repository metadata and changes by other clients can make
+the estimate drift. Space recovery uses actual free space or a reported out-of-space failure.
+The app logs phase durations in the `backup` category of `com.ninelives.app`.
 
 ### SFTP (`sftp.rs`)
+
+Pack listings for lock checks and size measurement use up to 16 concurrent directory handles
+on one connection. A worker error fails the listing.
 
 The engine runs the ssh command from `--ssh-json` (Nine Lives' `SSHOptions`, unchanged) and speaks SFTP over
 its standard input and output. It has its own small synchronous SFTP version 3 client (about 700 lines)
@@ -249,8 +265,7 @@ as a full sweep, and the failure is logged in the backup notes.
   error mapping as restic, and parses the JSON lines above.
 - `NineLivesCore/ChangeTracker.swift`: FSEvents collection, and the decision table above as a pure
   function so it can be tested.
-- `BackupEngine.runBackup`: calls the engine instead of `restic backup`. The folder index and the sample
-  come from the engine's output.
+- `BackupEngine.runBackup`: calls the engine instead of `restic backup`. The folder index comes from the engine's output.
 - **Folder index after a splice:** the folder index needs every folder, and a splice lists only a few. After
   a splice, Nine Lives keeps the index of the last sweep and accepts it for snapshots that were spliced from it.
 - **Notes after a splice:** a splice reports only problems in the folders it read. Folders that could not be
@@ -306,7 +321,7 @@ What must be protected:
 | restic and the engine disturb each other's cache files | Both write a temporary file and rename it, and each only deletes 64-hex names, never the other's temporary files. Every blob read from the cache is authenticated, so a damaged file is an error, never wrong data, and deleting a cached file only costs a download |
 | A server hides packs, so the engine drops cached packs | The cache only saves downloads. An empty list deletes nothing, and a dropped pack is read from the server again |
 | A skipped extended attribute is needed at restore | Only one attribute, by exact name, on folders that macOS's container manager owns. File content and all other attributes are kept. Residual risk: a restored container folder lacks it, and whether macOS recreates it is not tested |
-| `size` reports a wrong number, because a server lies or prune runs at the same time | The number is only shown as "Backups use". Nothing is decided from it, and the next backup measures again |
+| `size` reports a wrong number, because a server lies or prune runs at the same time | The number is only shown as "Backups use". Nothing is decided from it, and the next sweep or prune measures again |
 | Resource exhaustion on a huge change list | The change list is deduplicated. Above 50,000 folders, Nine Lives does a sweep instead |
 | The engine has a serious bug in the field | A hidden setting falls back to `restic backup` for one release |
 

@@ -357,12 +357,17 @@ public final class Restic: Sendable {
         throw ResticError(exitCode: 1, messages: ["restic did not say how much space can be freed."])
     }
 
-    /// Removes snapshots outside the retention rules and frees their space.
-    public func forget(repo: ResticRepo, retention: Retention, tag: String) async throws {
+    /// Reclaim data even if today's retention pass removed no snapshots.
+    public func prune(repo: ResticRepo) async throws {
+        _ = try await executeChecked(["prune"], repo: repo)
+    }
+
+    /// Removes snapshots outside the retention rules, optionally freeing their space.
+    public func forget(repo: ResticRepo, retention: Retention, tag: String, prune: Bool = true) async throws {
         let keep = retention.arguments
         guard !keep.isEmpty else { return }
         _ = try await executeChecked(
-            ["forget", "--tag", tag, "--group-by", "tags"] + keep + ["--prune"], repo: repo)
+            ["forget", "--tag", tag, "--group-by", "tags"] + keep + (prune ? ["--prune"] : []), repo: repo)
     }
 
     public func listArchives(repo: ResticRepo, tag: String? = nil, lock: Bool = true) async throws -> [ArchiveInfo] {

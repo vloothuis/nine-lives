@@ -321,7 +321,10 @@ public struct KnownDisk: Codable, Identifiable, Equatable, Sendable {
     /// Files picked during the last backup, so verification can test restores without listing the whole snapshot.
     public var lastBackupSample: BackupSample?
     public var capacity: Int64?
+    /// Estimated from packed additions between measurements.
     public var storedSize: Int64?
+    /// A new repository starts empty. Older installations run maintenance on the next backup.
+    public var lastPrune: Date?
     /// Set for backups on a server instead of a disk.
     public var remote: RemoteServer?
     /// When the last scheduled attempt failed. Used to wait before trying again.

@@ -109,7 +109,11 @@ import ResticKit
 
         func backup(_ label: String) async throws -> BackupRunResult {
             let r = try await s.engine.runBackup(disk: disk, on: s.volume, settings: settings, progress: { _ in })
+            if r.kind == .quick, let previous = disk.storedSize {
+                #expect(r.storedSize == previous + r.create.stats.compressedSize)
+            }
             disk = r.disk
+            disk.storedSize = r.storedSize
             disk.incremental = r.incremental
             print("e2e \(label): \(r.kind) files \(r.create.stats.fileCount)")
             return r
@@ -117,6 +121,7 @@ import ResticKit
 
         let first = try await backup("first")
         #expect(first.kind == .full)
+        #expect(first.storedSize != nil)
         try restoreMatches(s, disk: disk, label: "first")
 
         for round in 1...3 {
@@ -131,6 +136,8 @@ import ResticKit
         #expect(idle.kind == .quick)
         #expect(idle.create.stats.deduplicatedSize < 10_000, "a backup without changes adds almost nothing")
         #expect(idle.create.archiveID != before)
+        let check = try await s.engine.verify(disk: disk, on: s.volume) { _ in }
+        #expect(check.passed && check.filesRestored == 5)
 
         // A change to the skip rules makes the next backup a full one, which must agree with the quick ones.
         settings.rules.append(ExcludeRule(id: "u", title: "u", detail: "", kind: .absolute,

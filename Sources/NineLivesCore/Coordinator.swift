@@ -583,6 +583,7 @@ public final class BackupCoordinator {
                 $0.repoFolder = result.disk.repoFolder
                 $0.remote = result.disk.remote
                 $0.legacyFolder = result.disk.legacyFolder
+                $0.lastPrune = result.disk.lastPrune
                 $0.lastBackup = end
                 $0.lastBackupStats = result.create.stats
                 $0.lastBackupSample = result.create.sample.isEmpty

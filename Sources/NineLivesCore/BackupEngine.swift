@@ -271,6 +271,7 @@ public final class BackupEngine: Sendable {
         var disk = KnownDisk(
             id: volume.id, name: volume.name, mode: mode, diskEncrypted: volume.isEncrypted,
             repoFolder: folder, capacity: volume.totalCapacity)
+        disk.lastPrune = Date()
         disk.repositoryID = id.isEmpty ? nil : id
         return disk
     }
@@ -330,6 +331,7 @@ public final class BackupEngine: Sendable {
         try await restic.makeRemoteDirectory(server.location)
         let id = try await restic.initRepository(ResticRepo(remote: server.location, password: passphrase))
         try secrets.setPassphrase(passphrase, for: disk.id)
+        disk.lastPrune = Date()
         disk.repositoryID = id.isEmpty ? nil : id
         disk.addedAt = Date()
         return disk
@@ -437,6 +439,7 @@ public final class BackupEngine: Sendable {
             writeReadme(near: oldURL, mode: disk.mode)
         }
         d.format = .restic
+        d.lastPrune = nil
         d.storedSize = nil
         d.lastBackupStats = nil
         d.lastVerification = nil
@@ -514,6 +517,21 @@ public final class BackupEngine: Sendable {
         return id
     }
 
+    static func pruneDue(last: Date?, now: Date) -> Bool {
+        guard let last, now >= last else { return true }
+        return now.timeIntervalSince(last) >= 7 * 24 * 3600
+    }
+
+    private struct PhaseTimer {
+        private var start = ContinuousClock.now
+        mutating func finish(_ phase: String) {
+            let now = ContinuousClock.now
+            let elapsed = start.duration(to: now)
+            backupLog.info("Backup phase \(phase, privacy: .public) took \(elapsed.description, privacy: .public)")
+            start = now
+        }
+    }
+
     public func runBackup(
         disk: KnownDisk,
         on volume: VolumeInfo?,
@@ -522,6 +540,7 @@ public final class BackupEngine: Sendable {
         finishing: @escaping @Sendable (FinishingStep) -> Void = { _ in },
         progress: @escaping @Sendable (CreateProgress) -> Void
     ) async throws -> BackupRunResult {
+        var timer = PhaseTimer()
         if let volume {
             guard volume.isWritable else { throw EngineError.diskReadOnly(disk.name) }
         }
@@ -533,12 +552,15 @@ public final class BackupEngine: Sendable {
             guard restic.repositoryExists(at: repo.url) else { throw EngineError.repositoryMissing(disk.name) }
         }
 
+        timer.finish("preflight")
         let isLow = { [freeSpace] in volume.map { freeSpace($0) <= Self.minimumFreeSpace } ?? false }
         let needsRoom = isLow() || disk.outOfSpace == true
         // A completely full disk has no room for a lock file.
         let id = try await recovering(repo) { try await checkIdentity(disk: disk, repo: repo, lock: !needsRoom) }
+        timer.finish("identity")
         if needsRoom {
             try await makeRoom(disk: disk, repo: repo, retention: settings.retention)
+            timer.finish("make room")
             if isLow() { throw EngineError.diskFull(disk.name) }
         }
 
@@ -548,7 +570,7 @@ public final class BackupEngine: Sendable {
             excludeGitignored: settings.excludeGitignored, host: Machine.backupHost, tag: Self.tag)
         let made: MadeBackup
         if let engine, !settings.useResticBackup {
-            made = try await engineBackup(engine, disk: disk, repo: repo, options: options, starting: starting, progress: progress)
+            made = try await engineBackup(engine, disk: disk, repo: repo, options: options, timer: &timer, starting: starting, progress: progress)
         } else {
             starting(.full)
             let created = try await recovering(repo) {
@@ -556,22 +578,31 @@ public final class BackupEngine: Sendable {
             }
             made = MadeBackup(create: created, kind: .full, folderIndexSnapshot: created.archiveID, incremental: nil)
         }
+        timer.finish("snapshot")
         let created = made.create
 
         var warnings: [String] = []
         finishing(.cleaningUp)
+        let prune = needsRoom || isLow() || Self.pruneDue(last: disk.lastPrune, now: Date())
+        var updated = disk
         do {
             try await recovering(repo) {
-                try await restic.forget(repo: repo, retention: settings.retention, tag: Self.tag)
+                try await restic.forget(repo: repo, retention: settings.retention, tag: Self.tag, prune: false)
+            }
+            timer.finish("retention")
+            if prune {
+                try await recovering(repo) { try await restic.prune(repo: repo) }
+                updated.lastPrune = Date()
+                timer.finish("prune")
             }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            timer.finish("failed cleanup")
             warnings.append("Cleaning up old backups failed: \(error.localizedDescription)")
         }
-        var updated = disk
         do {
-            updated = try await finishMigration(disk: disk, on: volume)
+            updated = try await finishMigration(disk: updated, on: volume)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -579,8 +610,16 @@ public final class BackupEngine: Sendable {
         }
         // Keeps the readme opening this copy of the app, also after it was moved or updated.
         if !repo.isRemote { OpenWith.set(on: Self.readmeURL(near: repo.url)) }
-        finishing(.measuring)
-        let stored = await storedSize(repo: try self.repo(for: updated, on: volume))
+        timer.finish("migration and readme")
+        let stored: Int64?
+        if !prune, made.kind == .quick, let previous = disk.storedSize,
+           previous >= 0, (0...Int64.max - previous).contains(created.stats.compressedSize) {
+            stored = previous + created.stats.compressedSize
+        } else {
+            finishing(.measuring)
+            stored = await storedSize(repo: try self.repo(for: updated, on: volume))
+            timer.finish("measure")
+        }
         return BackupRunResult(
             create: created, kind: made.kind, folderIndexSnapshot: made.folderIndexSnapshot, incremental: made.incremental,
             storedSize: stored, repositoryID: id, maintenanceWarnings: warnings, disk: updated)
@@ -610,7 +649,7 @@ public final class BackupEngine: Sendable {
     /// Backs up with nl-engine: a splice of the folders FSEvents reports as changed when that is safe,
     /// otherwise a full sweep. A failed splice is followed by a sweep in the same run.
     private func engineBackup(
-        _ engine: Engine, disk: KnownDisk, repo: ResticRepo, options: CreateOptions,
+        _ engine: Engine, disk: KnownDisk, repo: ResticRepo, options: CreateOptions, timer: inout PhaseTimer,
         starting: @escaping @Sendable (BackupRecord.Kind) -> Void,
         progress: @escaping @Sendable (CreateProgress) -> Void
     ) async throws -> MadeBackup {
@@ -624,6 +663,7 @@ public final class BackupEngine: Sendable {
             currentEventID: startEvent, sourcesInternal: volumes.onInternal, history: nil, fullDiskAccess: fda,
             onMainsPower: !PowerState.current().onBattery, now: Date())
         facts.newestSnapshotID = try await recovering(repo) { try await restic.listArchives(repo: repo, tag: Self.tag) }.first?.id
+        timer.finish("list snapshots")
         if let state {
             if ChangeTracker.precheck(facts) == nil {
                 let skipper = PathSkipper(patterns: options.excludePatterns, includes: options.includePatterns)
@@ -631,6 +671,7 @@ public final class BackupEngine: Sendable {
             }
         }
         var decision = ChangeTracker.decide(facts)
+        timer.finish("change history")
         var notes: [String] = []
         var quickFailed = false
 
@@ -806,8 +847,11 @@ public final class BackupEngine: Sendable {
             let sample: [SampledFile]
             if let recorded = disk.lastBackupSample, recorded.snapshotID == latest.id, !recorded.files.isEmpty {
                 sample = recorded.spread(count: sampleSize)
+            } else if let engine, let files = try? await engine.sample(repo: repo, snapshot: latest.id), !files.isEmpty {
+                sample = BackupSample(snapshotID: latest.id, files: files).spread(count: sampleSize)
             } else {
-                // No sample from the backup that made this snapshot, so list the snapshot to pick files.
+                try Task.checkCancellation()
+                // Older engines and snapshots with no usable sample need a catalog.
                 let catalog = try await catalog(for: latest, disk: disk, on: volume) { n in
                     status("Reading the newest backup… \(n.formatted()) items")
                 }

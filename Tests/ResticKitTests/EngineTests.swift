@@ -86,6 +86,12 @@ import Testing
         let quick = try await e.backup(
             repo: repo, options: opts, run: .splice(parent: full.create.archiveID, changes: [ChangedFolder(path: src.path + "/a")])) { _ in }
         #expect(quick.filesChanged == 1)
+        #expect(full.create.sample.isEmpty && quick.create.sample.isEmpty)
+        let path = String(src.path.dropFirst()) + "/a/f"
+        let original = try await e.sample(repo: repo, snapshot: full.create.archiveID)
+        let changed = try await e.sample(repo: repo, snapshot: quick.create.archiveID)
+        #expect(original == [SampledFile(path: path, size: 5)])
+        #expect(changed == [SampledFile(path: path, size: 7)])
         #expect(quick.create.folders == nil)
         #expect(try await restic.listArchives(repo: repo).first?.id == quick.create.archiveID)
         // The size is the files on disk, so it matches a walk over the repository folder.

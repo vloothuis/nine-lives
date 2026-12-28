@@ -37,6 +37,10 @@ restic -r "$repo" check -q --read-data && echo "ok    restic check --read-data" 
   && echo "ok    a later run succeeds" || { echo "FAIL  later run"; fail=1; }
 restic -r "$repo" check -q --read-data && echo "ok    restic check --read-data after the later run" || fail=1
 
+local_size=$("$bin" size --repo "$repo")
+remote_size=$("$bin" size --ssh-json '["/usr/libexec/sftp-server"]' --repo "$repo")
+[ "$local_size" = "$remote_size" ] && echo "ok    SFTP and local sizes match" || { echo "FAIL  SFTP size"; fail=1; }
+
 # A full disk on the server.
 hdiutil create -quiet -size 40m -fs APFS -volname NLFull "$work/full.dmg"
 mkdir "$work/full"

@@ -134,6 +134,38 @@ import Testing
         func next() -> Int64 { lock.withLock { values.count > 1 ? values.removeFirst() : values[0] } }
     }
 
+    @Test func weeklyPruning() {
+        let now = Date()
+        let week: TimeInterval = 7 * 86400
+        #expect(BackupEngine.pruneDue(last: nil, now: now))
+        #expect(BackupEngine.pruneDue(last: now.addingTimeInterval(1), now: now))
+        #expect(!BackupEngine.pruneDue(last: now.addingTimeInterval(1 - week), now: now))
+        #expect(BackupEngine.pruneDue(last: now.addingTimeInterval(-week), now: now))
+    }
+
+    @Test func retentionRunsBeforeWeeklyPruning() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.add(daysAgo: 20)
+        try await f.add(daysAgo: 10)
+        var settings = BackupSettings(sources: [f.root.appendingPathComponent("home").path])
+        settings.retention = Retention(hourly: 0, daily: 1, weekly: 0, monthly: 0)
+        let first = try await f.engine.runBackup(disk: f.disk, on: f.volume, settings: settings) { _ in }
+        #expect(first.disk.lastPrune == f.disk.lastPrune)
+        #expect(try await f.ids().count == 1)
+        #expect(try await f.engine.restic.spaceFreed(repo: f.repo, forgetting: []) > 0)
+
+        // Nothing expires on the next run. Prune must still reclaim the earlier leftovers.
+        settings.retention = Retention(hourly: 0, daily: 0, weekly: 0, monthly: 0)
+        var due = first.disk
+        due.lastPrune = nil
+        let next = try await f.engine.runBackup(disk: due, on: f.volume, settings: settings) { _ in }
+        #expect(next.disk.lastPrune != nil)
+        #expect(try await f.ids().count == 2)
+        #expect(next.maintenanceWarnings.isEmpty)
+        #expect(try await f.engine.restic.spaceFreed(repo: f.repo, forgetting: []) == 0)
+    }
+
     @Test func backupMakesRoomWithTheHistorySetting() async throws {
         let space = Space([1000, 1_000_000_000])
         let f = try await fixture(freeSpace: { _ in space.next() })
@@ -179,6 +211,13 @@ import Testing
         let choice = CleanUpChoice(kind: .newestOnly, remove: [try #require(try await f.ids().last)], keeps: 1, bytesFreed: 0)
         await #expect(throws: EngineError.spaceNotFreed("Test Disk")) { try await f.engine.cleanUp(choice, disk: f.disk, on: f.volume) }
         #expect(try await f.ids().count == 1)
+
+        var due = f.disk
+        due.lastPrune = nil
+        let settings = BackupSettings(sources: [f.root.appendingPathComponent("home").path])
+        let result = try await f.engine.runBackup(disk: due, on: f.volume, settings: settings) { _ in }
+        #expect(result.disk.lastPrune == nil)
+        #expect(!result.maintenanceWarnings.isEmpty)
     }
 
     @Test func backupStillFailsWhenThatFreesTooLittle() async throws {

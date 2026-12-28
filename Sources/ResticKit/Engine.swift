@@ -155,6 +155,39 @@ public final class Engine: Sendable {
         return bytes
     }
 
+    private func read(_ command: String, repo: ResticRepo, arguments: [String]) async throws -> (String, Int32) {
+        let lines = LockedLines(), stderr = LockedLines()
+        var env = ["LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                   "HOME": NSHomeDirectory(), "NL_ENGINE_PASSWORD": repo.password]
+        if let v = ProcessInfo.processInfo.environment["NL_ENGINE_SFTP_TIMEOUT"] { env["NL_ENGINE_SFTP_TIMEOUT"] = v }
+        let result = try await ProcessRunner.run(
+            executable: binary,
+            arguments: [command] + repoArguments(repo) + (cacheDirectory.map { ["--cache-dir", $0.path] } ?? []) + arguments,
+            environment: env,
+            exactArguments: true,
+            onStdoutLine: { lines.add($0) },
+            onStderrLine: { stderr.add($0) })
+        try Task.checkCancellation()
+        guard result.exitCode == 0 || (command == "versions" && result.exitCode == 3) else {
+            let text = stderr.all.split(separator: "\n").map { $0.replacingOccurrences(of: "nl-engine: ", with: "") }
+            throw ResticError(exitCode: result.exitCode, messages: text.isEmpty ? ["The backup engine could not read the backups."] : text)
+        }
+        return (lines.all, result.exitCode)
+    }
+
+    /// Pick restore candidates only when verifying, from the exact snapshot about to be tested.
+    public func sample(repo: ResticRepo, snapshot: String) async throws -> [SampledFile] {
+        struct Out: Decodable { var type: String; var snapshot_id: String; var sample: [SampledFile] }
+        let (lines, _) = try await read("sample", repo: repo, arguments: ["--parent", snapshot])
+        let replies = lines.split(separator: "\n").compactMap { try? JSONDecoder().decode(Out.self, from: Data($0.utf8)) }
+        guard let reply = replies.first(where: { $0.type == "sample" && $0.snapshot_id == snapshot }) else {
+            throw ResticError(exitCode: 1, messages: ["The backup engine could not select files to verify."])
+        }
+        return reply.sample.compactMap { file in
+            file.path.hasPrefix("/") ? SampledFile(path: String(file.path.dropFirst()), size: file.size) : nil
+        }
+    }
+
     /// Finds an absolute path in every snapshot with the tag, oldest first. Snapshots without it are left out.
     /// Changes nothing and takes no lock.
     public func versions(repo: ResticRepo, path: String, tag: String) async throws -> ItemVersions {
@@ -166,22 +199,10 @@ public final class Engine: Sendable {
             var size: Int64?
             var mtime: String?
         }
-        let lines = LockedLines(), stderr = LockedLines()
-        var env = ["LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-                   "HOME": NSHomeDirectory(), "NL_ENGINE_PASSWORD": repo.password]
-        if let v = ProcessInfo.processInfo.environment["NL_ENGINE_SFTP_TIMEOUT"] { env["NL_ENGINE_SFTP_TIMEOUT"] = v }
-        let result = try await ProcessRunner.run(
-            executable: binary,
-            arguments: ["versions"] + repoArguments(repo) + (cacheDirectory.map { ["--cache-dir", $0.path] } ?? []) + ["--tag", tag, "--", path],
-            environment: env,
-            exactArguments: true,
-            onStdoutLine: { lines.add($0) },
-            onStderrLine: { stderr.add($0) })
-        try Task.checkCancellation()
-        let out = lines.all.split(separator: "\n").compactMap { try? JSONDecoder().decode(Out.self, from: Data($0.utf8)) }
-        guard result.exitCode == 0 || result.exitCode == 3, out.contains(where: { $0.type == "done" }) else {
-            let text = stderr.all.split(separator: "\n").map { $0.replacingOccurrences(of: "nl-engine: ", with: "") }
-            throw ResticError(exitCode: result.exitCode == 0 ? 1 : result.exitCode, messages: text.isEmpty ? ["The backup engine could not list the versions."] : text)
+        let (lines, code) = try await read("versions", repo: repo, arguments: ["--tag", tag, "--", path])
+        let out = lines.split(separator: "\n").compactMap { try? JSONDecoder().decode(Out.self, from: Data($0.utf8)) }
+        guard out.contains(where: { $0.type == "done" }) else {
+            throw ResticError(exitCode: code == 0 ? 1 : code, messages: ["The backup engine could not list the versions."])
         }
         let found = out.compactMap { o -> SnapshotItem? in
             guard o.type == "version", let snapshot = o.snapshot, let kind = o.kind.flatMap(SnapshotItem.Kind.init), let id = o.id else { return nil }

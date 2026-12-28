@@ -692,6 +692,31 @@ impl Sftp {
         Ok(())
     }
 
+    /// Share the connection across a bounded number of directory handles. Never return
+    /// a partial listing: the lock uses it to detect packs removed while asleep.
+    fn pack_files(&self, dirs: Vec<(String, Attrs)>) -> Result<Vec<(String, u64)>> {
+        let paths: Vec<_> = dirs.into_iter()
+            .filter(|(name, a)| a.is_dir() && name.len() == 2)
+            .map(|(name, _)| format!("data/{name}"))
+            .collect();
+        std::thread::scope(|scope| {
+            let workers = paths.chunks(paths.len().div_ceil(16).max(1)).map(|chunk| {
+                scope.spawn(move || -> Result<_> {
+                    let mut files = Vec::new();
+                    for path in chunk {
+                        files.extend(self.list_files(path)?);
+                    }
+                    Ok(files)
+                })
+            }).collect::<Vec<_>>();
+            let mut files = Vec::new();
+            for worker in workers {
+                files.extend(worker.join().expect("SFTP listing worker panicked")?);
+            }
+            Ok(files)
+        })
+    }
+
     /// Lists the regular files in a folder of the repository, with their sizes. Removes temporary
     /// files that a dropped connection left behind long ago.
     fn list_files(&self, rel: &str) -> Result<Vec<(String, u64)>> {
@@ -745,16 +770,13 @@ impl ReadBackend for Sftp {
                     Err(e) => return Err(e),
                 });
             }
-            let mut files = Vec::new();
-            if tpe == FileType::Pack {
-                for (name, a) in self.read_dir(&self.full("data")).or_else(|e| if is_status(&e, NO_SUCH_FILE) { Ok(Vec::new()) } else { Err(e) })? {
-                    if a.is_dir() && name.len() == 2 {
-                        files.extend(self.list_files(&format!("data/{name}"))?);
-                    }
-                }
+            let files = if tpe == FileType::Pack {
+                let dirs = self.read_dir(&self.full("data"))
+                    .or_else(|e| if is_status(&e, NO_SUCH_FILE) { Ok(Vec::new()) } else { Err(e) })?;
+                self.pack_files(dirs)?
             } else {
-                files = self.list_files(tpe.dirname())?;
-            }
+                self.list_files(tpe.dirname())?
+            };
             Ok(files
                 .into_iter()
                 .filter(|(n, _)| n.len() == 64)
@@ -814,13 +836,8 @@ impl Store for Sftp {
         Ok(self.list_files(dir)?.into_iter().map(|(n, _)| n).filter(|n| !n.contains('-')).collect())
     }
     fn list_packs(&self) -> Result<Vec<String>> {
-        let mut out = Vec::new();
-        for (name, a) in self.read_dir(&self.full("data"))? {
-            if a.is_dir() && name.len() == 2 {
-                out.extend(Store::list(self, &format!("data/{name}"))?);
-            }
-        }
-        Ok(out)
+        let files = self.pack_files(self.read_dir(&self.full("data"))?)?;
+        Ok(files.into_iter().map(|(name, _)| name).filter(|name| !name.contains('-')).collect())
     }
     fn alive(&self) -> bool {
         self.conn.dead.lock().unwrap().is_none()
