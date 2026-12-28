@@ -68,7 +68,11 @@ Use `NINELIVES_RESTIC` to point at another restic install, and `NINELIVES_ENGINE
 
 ## Not done yet
 
-Disk erase and encrypt helper, consistent APFS snapshots, automatic updates, notarization. `scripts/release.sh` signs, notarizes and builds a DMG but has not been run (needs a Developer ID).
+Disk erase and encrypt helper, consistent APFS snapshots, automatic updates.
+
+## Releasing
+
+See [Signing and notarization](scripts/RELEASE.md) for the local and GitHub release procedures.
 
 ## License
 

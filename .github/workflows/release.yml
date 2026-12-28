@@ -2,8 +2,13 @@ name: Release
 # Run from the Actions tab. The version is the date (YYYY.MM.DD); a second release on the same day becomes YYYY.MM.DD.1, and so on.
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a GitHub release after verification
+        type: boolean
+        default: false
 permissions:
-  contents: write
+  contents: read
 concurrency: release
 jobs:
   version:
@@ -22,6 +27,7 @@ jobs:
 
   build:
     needs: version
+    environment: release
     runs-on: macos-26
     strategy:
       matrix:
@@ -35,21 +41,25 @@ jobs:
       - uses: actions/checkout@v4
       - run: scripts/fetch-restic.sh
       - run: scripts/bundle.sh
-      - name: Make DMG
-        run: |
-          stage=$(mktemp -d)
-          cp -R "dist/Nine Lives.app" "$stage/"
-          ln -s /Applications "$stage/Applications"
-          hdiutil create -volname "Nine Lives" -srcfolder "$stage" -ov -format UDZO \
-            "dist/NineLives-$VERSION-${ARCH}.dmg"
-          (cd dist && shasum -a 256 "NineLives-$VERSION-${ARCH}.dmg" > "NineLives-$VERSION-${ARCH}.dmg.sha256")
+      - name: Sign, notarize and verify
+        env:
+          CERTIFICATE_P12: ${{ secrets.CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: scripts/ci-release.sh
       - uses: actions/upload-artifact@v4
         with:
           name: dmg-${{ matrix.arch }}
+          if-no-files-found: error
           path: dist/NineLives-*
 
   publish:
     needs: [version, build]
+    if: inputs.publish
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -60,6 +70,12 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+      - name: Verify both downloads
+        working-directory: assets
+        run: |
+          for arch in arm64 x86_64; do
+            sha256sum --check "NineLives-$VERSION-$arch.dmg.sha256"
+          done
       - name: Create release
         run: |
           gh release create "v$VERSION" assets/* \

@@ -13,7 +13,7 @@ APP="dist/Nine Lives.app"
 # macOS uses the SDK version recorded in the binary to pick the current or the older
 # window design. SwiftPM's default build system records the deployment target instead,
 # so set the real SDK version explicitly. Keep 15.0 in sync with Package.swift.
-SDK_VERSION="$(xcrun --show-sdk-version)"
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
 FLAGS=(-c release --arch "$ARCH" -Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$SDK_VERSION")
 swift build "${FLAGS[@]}"
 BIN="$(swift build "${FLAGS[@]}" --show-bin-path)/NineLives"
@@ -58,11 +58,6 @@ fi
 if [ "$IDENTITY" = "-" ]; then
   codesign --force --deep --sign - "$APP"
 else
-  for tool in restic nl-engine; do
-    if [ -x "$APP/Contents/Resources/$tool" ]; then
-      codesign --force --options runtime --sign "$IDENTITY" "$APP/Contents/Resources/$tool"
-    fi
-  done
-  codesign --force --options runtime --sign "$IDENTITY" "$APP"
+  scripts/sign-app.sh
 fi
 echo "Built $APP ($VERSION, build $BUILD)"
