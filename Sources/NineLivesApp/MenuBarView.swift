@@ -81,7 +81,7 @@ struct MenuBarView: View {
                 menuButton("Open Nine Lives") { show(WindowID.main) }
                 menuButton("Restore Files…") { show(WindowID.restore) }
                 menuButton("Activity") { show(WindowID.activity) }
-                menuButton("Settings…") { NSApp.activate(); openSettings() }
+                menuButton("Settings…") { AppDelegate.presentWindow { openSettings() } }
                 menuButton("Nine Lives Help") { NSApp.activate(); NSApp.showHelp(nil) }
                 if Updates.shared.enabled {
                     menuButton(Updates.shared.checkTitle) { Updates.shared.check() }
@@ -98,8 +98,7 @@ struct MenuBarView: View {
     private var isRunning: Bool { if case .running = c.status { true } else { false } }
 
     private func show(_ id: String) {
-        openWindow(id: id)
-        NSApp.activate()
+        AppDelegate.presentWindow { openWindow(id: id) }
     }
 
     private func menuButton(_ title: String, action: @escaping () -> Void) -> some View {

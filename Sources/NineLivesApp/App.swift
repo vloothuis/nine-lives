@@ -34,10 +34,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openFile(last)
     }
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // LSUIElement starts us as an accessory. A window may already be open
+        // by didFinishLaunching, so never reset the policy there.
+        let center = NotificationCenter.default
+        for event in [NSWindow.didBecomeMainNotification, NSWindow.didBecomeKeyNotification] {
+            center.addObserver(self, selector: #selector(windowFocused(_:)), name: event, object: nil)
+        }
+        center.addObserver(self, selector: #selector(windowClosing(_:)), name: NSWindow.willCloseNotification, object: nil)
+    }
+
+    private func isAppWindow(_ window: NSWindow) -> Bool {
+        window.styleMask.contains(.titled) && !(window is NSPanel) && window.level == .normal
+    }
+
+    @objc private func windowFocused(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, isAppWindow(window) else { return }
+        Self.showInDock()
+    }
+
+    private static func showInDock() {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+    }
+
+    /// Promote before opening, then activate after SwiftUI has presented the window.
+    /// A plain activate() from an accessory can leave the previous app owning the menu bar.
+    static func presentWindow(_ open: () -> Void) {
+        showInDock()
+        open()
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    @objc private func windowClosing(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, isAppWindow(window) else { return }
+        // Check after AppKit orders the closing window out. A minimized window
+        // still needs its Dock icon, as does a window on another Space.
+        DispatchQueue.main.async {
+            if !NSApp.windows.contains(where: { self.isAppWindow($0) && ($0.isVisible || $0.isMiniaturized) }) {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let event = NSAppleEventManager.shared().currentAppleEvent
         launchedAtLogin = event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
-        NSApp.setActivationPolicy(.accessory)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -71,7 +116,6 @@ struct NineLivesApp: App {
                 .environment(coordinator)
                 .environment(navigation)
                 .frame(minWidth: 620, minHeight: 480)
-                .showsInDock()
         }
         .defaultLaunchBehavior(.suppressed)
         .defaultSize(width: 760, height: 640)
@@ -90,7 +134,6 @@ struct NineLivesApp: App {
                 .environment(coordinator)
                 .environment(navigation)
                 .frame(minWidth: 720, minHeight: 460)
-                .showsInDock()
         }
         .defaultLaunchBehavior(.suppressed)
         .defaultSize(width: 900, height: 620)
@@ -99,7 +142,6 @@ struct NineLivesApp: App {
             ActivityView()
                 .environment(coordinator)
                 .frame(minWidth: 640, minHeight: 400)
-                .showsInDock()
         }
         .defaultLaunchBehavior(.suppressed)
         .defaultSize(width: 820, height: 560)
@@ -108,25 +150,6 @@ struct NineLivesApp: App {
             SettingsView()
                 .environment(coordinator)
                 .frame(width: 560, height: 620)
-                .showsInDock()
-        }
-    }
-}
-
-extension View {
-    /// Shows the app in the Dock while this window is open. Nine Lives is a menu bar app otherwise.
-    func showsInDock() -> some View {
-        onAppear {
-            NSApp.setActivationPolicy(.regular)
-            NSApp.activate()
-        }
-        .onDisappear {
-            // Waits a turn so the closing window no longer counts as visible.
-            Task { @MainActor in
-                if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
-                    NSApp.setActivationPolicy(.accessory)
-                }
-            }
         }
     }
 }
@@ -152,7 +175,7 @@ struct MenuBarLabel: View {
         Image(systemName: symbol)
             .onChange(of: coordinator.activity.isIdle) { Updates.shared.resumeIfIdle() }
             .task {
-                delegate.openMainWindow = { openWindow(id: WindowID.main) }
+                delegate.openMainWindow = { AppDelegate.presentWindow { openWindow(id: WindowID.main) } }
                 coordinator.onFullDiskAccessLost = {
                     openWindow(id: WindowID.main)
                     NSApp.activate()
@@ -160,15 +183,15 @@ struct MenuBarLabel: View {
                 delegate.openFile = { file in
                     if let disk = coordinator.disk(holding: file) {
                         navigation.restoreDiskID = disk.id
-                        openWindow(id: WindowID.restore)
+                        AppDelegate.presentWindow { openWindow(id: WindowID.restore) }
                     } else {
-                        openWindow(id: WindowID.main)
+                        delegate.openMainWindow?()
                     }
                 }
                 coordinator.start()
                 Updates.shared.start(coordinator)
                 if !coordinator.state.onboardingComplete || !delegate.launchedAtLogin {
-                    openWindow(id: WindowID.main)
+                    delegate.openMainWindow?()
                 }
             }
     }
