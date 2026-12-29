@@ -72,6 +72,11 @@ impl Out {
     /// Counts an item the walker found, and reports progress now and then.
     pub fn item(&self, path: &Path) {
         _ = self.files.fetch_add(1, Ordering::Relaxed);
+        self.current(path);
+    }
+
+    /// Report bytes and the current path without counting a previously listed item twice.
+    pub fn current(&self, path: &Path) {
         let mut last = self.last.lock().unwrap();
         if last.0.elapsed() >= PROGRESS_EVERY {
             last.0 = Instant::now();

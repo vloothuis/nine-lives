@@ -6,8 +6,11 @@
 //! everything below it (FSEvents' `MustScanSubDirs`).
 
 use std::{
+    cell::OnceCell,
     collections::{BTreeSet, HashMap, HashSet},
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -85,40 +88,49 @@ fn direct<'a>(nodes: impl Iterator<Item = &'a Node>) -> Totals {
     t
 }
 
-/// Cached view of a stored snapshot tree, looked up by absolute path.
+/// A stored directory may be unsorted. Index decoded names once on first lookup,
+/// retaining the original order for tree writes and the first match for duplicate names.
+struct StoredTree {
+    nodes: Vec<Node>,
+    names: OnceCell<HashMap<OsString, usize>>,
+}
+
+impl StoredTree {
+    fn find(&self, name: &OsStr) -> Option<&Node> {
+        if self.nodes.len() <= 16 {
+            return self.nodes.iter().find(|n| n.name() == name);
+        }
+        let names = self.names.get_or_init(|| {
+            let mut names = HashMap::with_capacity(self.nodes.len());
+            for (i, n) in self.nodes.iter().enumerate() {
+                names.entry(n.name().into_owned()).or_insert(i);
+            }
+            names
+        });
+        names.get(name).map(|&i| &self.nodes[i])
+    }
+}
+
+/// Keep directory IDs by path. Files are looked up directly in their parent, so
+/// a wide folder doesn't need a second copy of every node and absolute path.
 struct Stored {
     root: TreeId,
-    trees: HashMap<TreeId, Tree>,
-    nodes: HashMap<PathBuf, Option<Node>>,
+    trees: HashMap<TreeId, Rc<StoredTree>>,
+    dirs: HashMap<PathBuf, Option<TreeId>>,
 }
 
 impl Stored {
     fn new(root: TreeId) -> Self {
-        Self { root, trees: HashMap::new(), nodes: HashMap::new() }
+        Self { root, trees: HashMap::new(), dirs: HashMap::new() }
     }
 
-    fn tree(&mut self, repo: &Repo, id: TreeId) -> Result<&Tree> {
-        if !self.trees.contains_key(&id) {
-            let t = repo.get_tree(&id)?;
-            _ = self.trees.insert(id, t);
+    fn tree(&mut self, repo: &Repo, id: TreeId) -> Result<Rc<StoredTree>> {
+        if let Some(tree) = self.trees.get(&id) {
+            return Ok(Rc::clone(tree));
         }
-        Ok(&self.trees[&id])
-    }
-
-    /// The node at `path`, or `None` if there is none. `/` has no node.
-    fn node(&mut self, repo: &Repo, path: &Path) -> Result<Option<Node>> {
-        if let Some(n) = self.nodes.get(path) {
-            return Ok(n.clone());
-        }
-        let found = match (path.parent(), path.file_name()) {
-            (Some(up), Some(name)) => match self.subtree(repo, up)? {
-                Some(id) => self.tree(repo, id)?.nodes.iter().find(|n| n.name() == name).cloned(),
-                None => None,
-            },
-            _ => None,
-        };
-        _ = self.nodes.insert(path.to_path_buf(), found.clone());
-        Ok(found)
+        let tree = Rc::new(StoredTree { nodes: repo.get_tree(&id)?.nodes, names: OnceCell::new() });
+        _ = self.trees.insert(id, Rc::clone(&tree));
+        Ok(tree)
     }
 
     /// Tree ID of the folder at `path`, if it is a folder.
@@ -126,13 +138,24 @@ impl Stored {
         if path == Path::new("/") {
             return Ok(Some(self.root));
         }
-        Ok(self.node(repo, path)?.filter(Node::is_dir).and_then(|n| n.subtree))
+        if let Some(id) = self.dirs.get(path) {
+            return Ok(*id);
+        }
+        let found = match (path.parent(), path.file_name()) {
+            (Some(up), Some(name)) => match self.subtree(repo, up)? {
+                Some(id) => self.tree(repo, id)?.find(name).filter(|n| n.is_dir()).and_then(|n| n.subtree),
+                None => None,
+            },
+            _ => None,
+        };
+        _ = self.dirs.insert(path.to_path_buf(), found);
+        Ok(found)
     }
 
     /// Totals of a whole stored subtree, the folder itself included.
     fn totals(&mut self, repo: &Repo, id: TreeId) -> Result<Totals> {
         let mut t = Totals { dirs: 1, ..Totals::default() };
-        let nodes = self.tree(repo, id)?.nodes.clone();
+        let nodes = &self.tree(repo, id)?.nodes;
         t += direct(nodes.iter());
         for n in nodes.iter().filter(|n| n.is_dir()) {
             if let Some(s) = n.subtree {
@@ -297,30 +320,33 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
     while let Some((dir, entries, in_parent)) = work.pop() {
         let rec = recursive(&dir);
         let mut items = Vec::with_capacity(entries.len());
-        let mut new_dirs: HashSet<std::ffi::OsString> = HashSet::new();
+        let mut new_dirs: HashSet<OsString> = HashSet::new();
         for e in &entries {
             if e.node.is_dir() {
                 _ = new_dirs.insert(e.node.name().into_owned());
             }
         }
         delta += direct(entries.iter().map(|e| &e.node));
-        if in_parent {
+        let previous = if in_parent {
             let id = old.subtree(repo, &dir)?.ok_or_else(|| anyhow!("{} not in parent", dir.display()))?;
-            let old_nodes = old.tree(repo, id)?.nodes.clone();
+            let tree = old.tree(repo, id)?;
+            let old_nodes = &tree.nodes;
             delta -= direct(old_nodes.iter());
             for n in old_nodes.iter().filter(|n| n.is_dir()) {
                 let child = dir.join(n.name());
-                if (!new_dirs.contains(n.name().as_ref() as &std::ffi::OsStr) || removed.contains(&child))
+                if (!new_dirs.contains(n.name().as_ref() as &OsStr) || removed.contains(&child))
                     && let Some(s) = n.subtree
                 {
                     delta -= old.totals(repo, s)?;
                 }
             }
+            Some(tree)
         } else {
             delta.dirs += 1;
-        }
+            None
+        };
         for crate::walk::Entry { path, mut node, open } in entries {
-            let prev = if in_parent { old.node(repo, &path)? } else { None };
+            let prev = previous.as_ref().and_then(|tree| tree.find(path.file_name()?));
             match node.node_type {
                 NodeType::Dir => {
                     if removed.contains(&path) {
@@ -332,8 +358,8 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
                         items.push(Item::Dir(path, node));
                         continue;
                     }
-                    let prev_dir = prev.filter(Node::is_dir);
-                    if !rec && let Some(p) = &prev_dir {
+                    let prev_dir = prev.filter(|n| n.is_dir());
+                    if !rec && let Some(p) = prev_dir {
                         node.subtree = p.subtree;
                         items.push(Item::Ready(node));
                         continue;
@@ -343,10 +369,10 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
                             work.push((path.clone(), children, prev_dir.is_some()));
                             items.push(Item::Dir(path, node));
                         }
-                        Err(e) if crate::retry::is_busy(&e) && prev_dir.as_ref().is_some_and(|p| p.subtree.is_some()) => {
+                        Err(e) if crate::retry::is_busy(&e) && prev_dir.is_some_and(|p| p.subtree.is_some()) => {
                             // The Mac is busy: keep the folder as it was in the parent.
                             out.error(&path, e);
-                            node.subtree = prev_dir.as_ref().and_then(|p| p.subtree);
+                            node.subtree = prev_dir.and_then(|p| p.subtree);
                             items.push(Item::Ready(node));
                         }
                         Err(e) => {
@@ -361,8 +387,8 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
                     }
                 }
                 NodeType::File => match prev {
-                    Some(p) if unchanged(&p, &node) => {
-                        node.content = p.content;
+                    Some(p) if unchanged(p, &node) => {
+                        node.content.clone_from(&p.content);
                         items.push(Item::Ready(node));
                     }
                     p => {
@@ -378,7 +404,7 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
     }
     for a in &above {
         if let Some(id) = old.subtree(repo, a)? {
-            for n in old.tree(repo, id)?.nodes.clone() {
+            for n in &old.tree(repo, id)?.nodes {
                 if n.is_dir() && removed.contains(&a.join(n.name())) && let Some(s) = n.subtree {
                     delta -= old.totals(repo, s)?;
                 }
@@ -403,7 +429,7 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(job) = jobs.get(i) else { return };
                     let (path, node, open, had_prev) = job.lock().unwrap().take().expect("taken once");
-                    out.item(&path);
+                    out.current(&path);
                     let links = node.meta.links;
                     let result = open
                         .ok_or_else(|| anyhow!("no file to open"))
@@ -452,12 +478,12 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
             }
         } else {
             let id = old.subtree(repo, &dir)?.ok_or_else(|| anyhow!("{} not in parent", dir.display()))?;
-            for n in old.tree(repo, id)?.nodes.clone() {
+            for n in &old.tree(repo, id)?.nodes {
                 let child = dir.join(n.name());
                 if removed.contains(&child) {
                     continue;
                 }
-                let mut n = n;
+                let mut n = n.clone();
                 // Nodes from older snapshots may still hold them.
                 crate::walk::strip_xattrs(&mut n);
                 if let Some(id) = built.get(&child) {
@@ -516,4 +542,28 @@ pub fn run(repo: &Repo, walker: &Walker, parent_id: &str, changes: &Path) -> Res
     snap.id = id;
     out.progress();
     Ok(Done { snap, hard_links_changed: hard_links.load(Ordering::Relaxed) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn indexed_lookup_matches_linear_search_for_unsorted_and_escaped_names() {
+        let file = |name: &OsStr| Node::new_node(name, NodeType::File, Default::default());
+        let mut nodes: Vec<_> = (0..256).rev().map(|i| file(OsStr::new(&format!("item-{i}")))).collect();
+        nodes.push(file(OsStr::from_bytes(b"raw-\xff")));
+        nodes.push(file(OsStr::new("line\nbreak")));
+        nodes.push(file(OsStr::new("line\\nbreak")));
+        nodes.push(file(OsStr::new("item-1")));
+        let tree = StoredTree { nodes, names: OnceCell::new() };
+        for node in &tree.nodes {
+            let name = node.name();
+            let first = tree.nodes.iter().find(|n| n.name() == name).unwrap();
+            assert!(std::ptr::eq(tree.find(&name).unwrap(), first));
+        }
+        assert!(tree.find(OsStr::new("missing")).is_none());
+        assert_eq!(tree.names.get().unwrap().len(), tree.nodes.len() - 1);
+    }
 }

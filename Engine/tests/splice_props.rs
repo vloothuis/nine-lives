@@ -202,6 +202,7 @@ struct Summary {
     tree: String,
     files: u64,
     bytes: u64,
+    checked: u64,
 }
 
 fn engine(args: &[&str], src: &Path) -> Summary {
@@ -228,6 +229,10 @@ fn engine(args: &[&str], src: &Path) -> Summary {
         tree: v["tree"].as_str().unwrap().to_string(),
         files: v["files"].as_u64().unwrap(),
         bytes: v["bytes"].as_u64().unwrap(),
+        checked: stdout.lines().rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|v| v["type"] == "progress")
+            .and_then(|v| v["files"].as_u64()).unwrap_or_default(),
     }
 }
 
@@ -244,6 +249,22 @@ fn splice(src: &Path, parent: &str, changed: &[PathBuf]) -> Summary {
     let text: String = changed.iter().map(|p| format!("{}\n", p.display())).collect();
     fs::write(&list, text).unwrap();
     engine(&["splice", "--parent", parent, "--changed", list.to_str().unwrap()], src)
+}
+
+#[test]
+fn wide_folder_counts_unchanged_files_and_matches_sweep() {
+    let src = case_dir();
+    for i in 0..1024 {
+        fs::write(src.join(format!("item-{i}")), i.to_string()).unwrap();
+    }
+    let parent = engine(&["backup", "--force"], &src).snapshot;
+    fs::rename(src.join("item-5"), src.join("renamed")).unwrap();
+    fs::write(src.join("item-999"), b"modified").unwrap();
+    fs::remove_file(src.join("item-1")).unwrap();
+    let s = splice(&src, &parent, std::slice::from_ref(&src));
+    let f = engine(&["backup", "--force"], &src);
+    assert_eq!(s.checked, 1023);
+    assert_eq!((s.tree, s.files, s.bytes), (f.tree, f.files, f.bytes));
 }
 
 /// A folder deep below `top` changes while `change` takes `top` out of the backup.

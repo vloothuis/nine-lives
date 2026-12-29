@@ -188,6 +188,11 @@ impl Walker {
             match self.save_opts.map_path(path.clone(), &m) {
                 Ok(ReadSourceEntry { path, mut node, open }) => {
                     strip_xattrs(&mut node);
+                    // A sweep counts entries in its depth-first iterator. A splice lists
+                    // changed folders directly, often long before reading file contents.
+                    if !self.out.folders {
+                        self.out.item(&path);
+                    }
                     entries.push(Entry { path, node, open });
                 }
                 Err(e) => self.out.error(&path, e),

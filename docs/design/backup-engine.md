@@ -121,6 +121,11 @@ As in the spike, with these changes:
   append-only servers work. One indexer is shared, and the order is: data packs, index, trees, snapshot.
 - **Same filter and walker.** The splice lists folders with the sweep's walker and filter, so it cannot
   disagree with a sweep about what is in a folder.
+- **Large folders.** On first lookup in a stored folder with more than 16 entries, the splice indexes
+  decoded filenames by their position in the tree. Each lookup then takes constant time on average.
+  The in-memory index lasts for one backup. It preserves tree order and handles unsorted snapshots.
+- **Progress.** A splice counts entries as it reads their metadata, including unchanged entries.
+  Reading changed contents updates the byte count without counting the same entries again.
 - **Hard links.** When a changed file has more than one link, the splice reports it. Swift then makes the
   next backup a sweep, because the other links may be in folders FSEvents did not report.
 - **Summary.** The snapshot gets a restic-style summary: the parent's totals plus the changes. So Nine
