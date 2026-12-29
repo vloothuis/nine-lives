@@ -29,7 +29,7 @@ enum Fmt {
     }
 
     /// The backup's kind and rough time left, for progress views.
-    static func backupStatus(_ info: ProgressInfo, now: Date = .now) -> String {
+    static func backupStatus(_ info: ProgressInfo) -> String {
         switch info.finishing {
         case .cleaningUp: return "Backup saved · Removing old backups"
         case .measuring: return "Backup saved · Measuring disk use"
@@ -41,7 +41,7 @@ enum Fmt {
         case nil: "Deciding between a quick and a full backup"
         }
         guard info.kind != nil, info.expectedDuration != nil else { return kind }
-        if let left = info.remaining(now: now) { return "\(kind) · \(timeLeft(left))" }
+        if let left = info.remaining() { return "\(kind) · \(timeLeft(left))" }
         return "\(kind) · Taking longer than last time"
     }
 

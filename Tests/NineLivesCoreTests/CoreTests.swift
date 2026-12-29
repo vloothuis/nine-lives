@@ -666,14 +666,14 @@ private final class BundleMarker {}
 }
 
 @Test func remainingTimeFollowsTheSameKindOfBackup() {
-    let start = Date(timeIntervalSince1970: 1000)
+    let start = SuspendingClock.now
     var info = ProgressInfo()
     info.kind = .quick
     info.kindStarted = start
-    #expect(info.remaining(now: start.addingTimeInterval(10)) == nil)
+    #expect(info.remaining(now: start.advanced(by: .seconds(10))) == nil)
     info.expectedDuration = 300
-    #expect(info.remaining(now: start.addingTimeInterval(100)) == 200)
-    #expect(info.remaining(now: start.addingTimeInterval(400)) == nil)
+    #expect(info.remaining(now: start.advanced(by: .seconds(100))) == 200)
+    #expect(info.remaining(now: start.advanced(by: .seconds(400))) == nil)
 }
 
 @Suite struct SkippedRunTests {
@@ -736,6 +736,47 @@ private final class BundleMarker {}
         // A real cancelled record stays cancelled.
         let cancelled = try encoder.encode([record(.cancelled)])
         #expect(try decoder.decode([BackupRecord].self, from: cancelled).first?.outcome == .cancelled)
+    }
+
+    @Test func schedulingWaitsForFullWakeAndNetworkGracePeriod() {
+        let wake = Date(timeIntervalSince1970: 1000)
+        var state = WakeState(capabilities: 13, lastWake: wake, sleeping: false)
+        #expect(!state.ready(at: wake.addingTimeInterval(60)))
+        state.capabilities = 15
+        #expect(!state.ready(at: wake.addingTimeInterval(9)))
+        #expect(state.ready(at: wake.addingTimeInterval(10)))
+        state.capabilities = nil
+        state.lastWake = nil
+        #expect(state.ready(at: wake))
+        state.sleeping = true
+        #expect(!state.ready(at: wake))
+    }
+
+    @Test func onlyDropsAcrossSleepOrDuringDarkWakeArePostponed() {
+        let wake = Date(timeIntervalSince1970: 1000)
+        let before = wake.addingTimeInterval(-60)
+        let after = wake.addingTimeInterval(15)
+        var state = WakeState(capabilities: 15, lastWake: wake, sleeping: false)
+        #expect(state.interruptedBySleep(start: before, end: after))
+        #expect(!state.interruptedBySleep(start: after, end: after.addingTimeInterval(10)))
+        #expect(!state.interruptedBySleep(start: before, end: wake.addingTimeInterval(181)))
+        state.capabilities = 13
+        #expect(state.interruptedBySleep(start: after, end: after.addingTimeInterval(10)))
+    }
+
+    @Test func postponedRunsPreserveAwakeFailuresAndDuration() throws {
+        var postponed = record(.skipped, repeats: 4)
+        postponed.postponedForSleep = true
+        postponed.awakeDuration = 0.25
+        let saved = try JSONEncoder().encode(postponed)
+        let loaded = try JSONDecoder().decode(BackupRecord.self, from: saved)
+        #expect(loaded == postponed)
+        #expect(loaded.duration == 0.25)
+        #expect(record(.success).duration == 1)
+        #expect(BackupCoordinator.interruptions([loaded], diskID: "A") == nil)
+        let runs = [record(.skipped), loaded, record(.skipped, repeats: 2), record(.success)]
+        #expect(BackupCoordinator.skippedInARow(runs, diskID: "A") == 3)
+        #expect(BackupCoordinator.interruptions(runs, diskID: "A")?.count == 3)
     }
 
     @Test func skipsInARowAreCounted() {

@@ -523,9 +523,9 @@ public final class BackupEngine: Sendable {
     }
 
     private struct PhaseTimer {
-        private var start = ContinuousClock.now
+        private var start = SuspendingClock.now
         mutating func finish(_ phase: String) {
-            let now = ContinuousClock.now
+            let now = SuspendingClock.now
             let elapsed = start.duration(to: now)
             backupLog.info("Backup phase \(phase, privacy: .public) took \(elapsed.description, privacy: .public)")
             start = now

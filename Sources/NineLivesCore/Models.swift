@@ -399,6 +399,10 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
     /// For a skipped record: how many skips in a row it stands for, and when the first one was.
     public var repeats: Int?
     public var skippedSince: Date?
+    /// A sleep-related connection loss is recorded separately from ordinary skips.
+    public var postponedForSleep: Bool = false
+    public var awakeDuration: TimeInterval?
+    public var duration: TimeInterval { awakeDuration ?? end.timeIntervalSince(start) }
 
     public init(
         id: UUID = UUID(), diskID: String, diskName: String, start: Date, end: Date, outcome: Outcome,
@@ -418,7 +422,7 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, diskID, diskName, start, end, outcome, archiveName, stats, messages, details, problem, trigger, kind
-        case folderIndexSnapshot, fullDiskAccess, skipped, repeats, skippedSince
+        case folderIndexSnapshot, fullDiskAccess, skipped, repeats, skippedSince, postponedForSleep, awakeDuration
     }
 
     // Versions without `skipped` fail to read the whole state file on an unknown outcome, so a skipped run
@@ -441,6 +445,8 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
         folderIndexSnapshot = try c.decodeIfPresent(String.self, forKey: .folderIndexSnapshot)
         fullDiskAccess = try c.decodeIfPresent(Bool.self, forKey: .fullDiskAccess)
         repeats = try c.decodeIfPresent(Int.self, forKey: .repeats)
+        postponedForSleep = try c.decodeIfPresent(Bool.self, forKey: .postponedForSleep) ?? false
+        awakeDuration = try c.decodeIfPresent(TimeInterval.self, forKey: .awakeDuration)
         skippedSince = try c.decodeIfPresent(Date.self, forKey: .skippedSince)
     }
 
@@ -463,6 +469,8 @@ public struct BackupRecord: Codable, Identifiable, Equatable, Sendable {
         try c.encodeIfPresent(folderIndexSnapshot, forKey: .folderIndexSnapshot)
         try c.encodeIfPresent(fullDiskAccess, forKey: .fullDiskAccess)
         try c.encodeIfPresent(repeats, forKey: .repeats)
+        if postponedForSleep { try c.encode(true, forKey: .postponedForSleep) }
+        try c.encodeIfPresent(awakeDuration, forKey: .awakeDuration)
         try c.encodeIfPresent(skippedSince, forKey: .skippedSince)
     }
 }

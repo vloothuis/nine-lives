@@ -60,7 +60,7 @@ private extension BackupRecord {
         case .warning: "\(what) to \(diskName) with notes"
         case .failed: "\(what) to \(diskName) failed"
         case .cancelled: "\(what) to \(diskName) stopped"
-        case .skipped: "\(what) to \(diskName) skipped"
+        case .skipped: postponedForSleep ? "\(what) to \(diskName) postponed during sleep" : "\(what) to \(diskName) skipped"
         }
     }
 
@@ -127,7 +127,7 @@ private struct RecordDetail: View {
 
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     row("Started", record.start.formatted(date: .abbreviated, time: .standard))
-                    row("Took", Fmt.duration(record.end.timeIntervalSince(record.start)))
+                    row("Took", Fmt.duration(record.duration))
                     row("Why", record.triggerText)
                     if let since = record.skippedSince, let n = record.repeats {
                         row("Skipped", "\(n) times since \(since.formatted(date: .abbreviated, time: .shortened))")

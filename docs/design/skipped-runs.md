@@ -1,5 +1,22 @@
 # Skipped runs when a server goes away
 
+## Sleep and wake
+
+Scheduled backups and checks wait for a full wake. The coordinator checks the graphics capability
+on IOPMrootDomain before scheduling and again after the network probe. If the property is missing,
+it uses workspace sleep and wake notifications. A closed lid alone is unreliable on a docked Mac.
+The wake notification schedules a check after ten awake seconds. The usual network, battery,
+metering and server reachability rules still apply.
+
+A scheduled connection loss during sleep or a maintenance wake, or within three minutes of a wake
+that occurred during the run, is recorded as a skip with `postponedForSleep`. This allows time for
+SSH to notice a dead connection. The backup remains due. These records neither increment nor clear
+the streak of ordinary interruptions, and merge only with other postponements. Manual failures
+are still reported. Existing history is preserved.
+
+Activity retains wall dates but records elapsed time with SuspendingClock. Estimates start after a
+completed backup of the same kind has an awake duration. Repository locks still age during sleep.
+
 ## Problem
 
 A server on the home network is often out of reach: the laptop moves, sleeps or changes Wi-Fi.

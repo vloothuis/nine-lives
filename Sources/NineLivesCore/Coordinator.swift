@@ -17,16 +17,16 @@ public struct ProgressInfo: Equatable, Sendable {
     /// Quick or full, once the engine has chosen.
     public var kind: BackupRecord.Kind?
     /// When the chosen kind of backup began. A failed quick backup is followed by a full one.
-    public var kindStarted = Date()
+    public var kindStarted = SuspendingClock.now
     /// How long the last backup of the same kind took to this disk, nil when unknown.
     public var expectedDuration: TimeInterval?
     /// Set once the snapshot is saved and the app cleans up or measures the backups.
     public var finishing: FinishingStep?
 
     /// Rough time left, nil when there is no previous backup of this kind or it already took longer.
-    public func remaining(now: Date = Date()) -> TimeInterval? {
+    public func remaining(now: SuspendingClock.Instant = .now) -> TimeInterval? {
         guard let expectedDuration else { return nil }
-        let left = expectedDuration - now.timeIntervalSince(kindStarted)
+        let left = expectedDuration - kindStarted.seconds(until: now)
         return left > 0 ? left : nil
     }
 }
@@ -86,6 +86,8 @@ public final class BackupCoordinator {
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var leftoverRemoval: Task<Void, Never>?
+    @ObservationIgnored private var sleeping = false
+    private var wakeState: WakeState { .current(sleeping: sleeping) }
     @ObservationIgnored private var sleepActivity: NSObjectProtocol?
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var probing = false
@@ -160,10 +162,15 @@ public final class BackupCoordinator {
             Task { @MainActor in self?.checkFullDiskAccess() }
         }
         let nc = NSWorkspace.shared.notificationCenter
-        nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(10))
-                self?.tick()
+        nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sleeping = true }
+        }
+        for event in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            nc.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.sleeping = false
+                    self?.retryAfterWake()
+                }
             }
         }
         timer = Task { [weak self] in
@@ -174,6 +181,13 @@ public final class BackupCoordinator {
                 try? await Task.sleep(for: .seconds(60))
                 self?.tick()
             }
+        }
+    }
+
+    private func retryAfterWake() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10), clock: .suspending)
+            self?.tick()
         }
     }
 
@@ -241,7 +255,8 @@ public final class BackupCoordinator {
 
     private func addRecord(_ r: BackupRecord) {
         // Skips in a row become one record, so a long trip does not push real backups out of the history.
-        if r.outcome == .skipped, let prev = state.history.first, prev.outcome == .skipped, prev.diskID == r.diskID {
+        if r.outcome == .skipped, let prev = state.history.first, prev.outcome == .skipped,
+           prev.diskID == r.diskID, prev.postponedForSleep == r.postponedForSleep {
             var merged = r
             merged.repeats = (prev.repeats ?? 1) + 1
             merged.skippedSince = prev.skippedSince ?? prev.start
@@ -379,7 +394,9 @@ public final class BackupCoordinator {
             if probe.direct { directServers.insert(disk.id) } else { directServers.remove(disk.id) }
             probing = false
             if ok { unreachableServers.remove(disk.id) } else { unreachableServers.insert(disk.id) }
-            if ok, activity.isIdle { action(self) }
+            if ok, activity.isIdle, networkAvailable, mayRunScheduled(disk), wakeState.ready(at: Date()) {
+                action(self)
+            }
         }
     }
 
@@ -403,6 +420,7 @@ public final class BackupCoordinator {
 
     public func tick() {
         let now = Date()
+        guard wakeState.ready(at: now) else { return }
         checkFullDiskAccess()
         // restic may have been installed since.
         if engine == nil { rebuildEngine() }
@@ -499,15 +517,14 @@ public final class BackupCoordinator {
     /// Records the kind of backup the engine chose and how long the last one of that kind took.
     private func backupStarting(_ kind: BackupRecord.Kind) {
         guard case .backingUp(let id, var info) = activity else { return }
-        let disk = self.disk(id)
         info.kind = kind
-        info.kindStarted = Date()
+        info.kindStarted = .now
         info.fraction = nil
-        let stored = kind == .full ? disk?.lastFullBackupDuration : disk?.lastQuickBackupDuration
-        // Before durations were stored per kind, the history is the only record of them.
-        info.expectedDuration = stored ?? state.history.first {
+        // A pre-upgrade duration may include a whole night asleep. Wait for
+        // a measured run of this kind before estimating the next one.
+        info.expectedDuration = state.history.first {
             $0.diskID == id && $0.kind == kind && ($0.outcome == .success || $0.outcome == .warning)
-        }.map { $0.end.timeIntervalSince($0.start) }
+        }?.awakeDuration
         activity = .backingUp(diskID: id, info)
     }
 
@@ -529,7 +546,7 @@ public final class BackupCoordinator {
         info.sentBytes = p.deduplicatedSize
         info.currentPath = p.currentPath
         if let usual = info.expectedDuration, usual > 0 {
-            let f = Date().timeIntervalSince(info.kindStarted) / usual
+            let f = info.kindStarted.seconds() / usual
             info.fraction = f < 0.99 ? f : nil
         } else {
             info.fraction = nil
@@ -539,6 +556,7 @@ public final class BackupCoordinator {
 
     private func performBackup(engine: BackupEngine, disk: KnownDisk, volume: VolumeInfo?, trigger: BackupTrigger) async {
         let start = Date()
+        let awakeStart = SuspendingClock.now
         beginKeepAwake("Backing up to \(disk.name)")
         defer { endKeepAwake() }
         var record = BackupRecord(diskID: disk.id, diskName: disk.name, start: start, end: start, outcome: .success, trigger: trigger)
@@ -576,7 +594,9 @@ public final class BackupCoordinator {
             record.messages = (migrationWarning.map { [$0] } ?? []) + result.create.warnings + result.maintenanceWarnings
             record.outcome = record.messages.isEmpty ? .success : .warning
             createdFolders = result.create.folders
-            let seconds = Int(end.timeIntervalSince(start))
+            let elapsed = awakeStart.seconds()
+            record.awakeDuration = elapsed
+            let seconds = Int(elapsed)
             backupLog.info("\(result.kind.rawValue, privacy: .public) backup to \(disk.name, privacy: .private) took \(seconds) s")
             snapshotID = result.create.archiveID
             updateDisk(disk.id) {
@@ -588,10 +608,10 @@ public final class BackupCoordinator {
                 $0.lastBackupStats = result.create.stats
                 $0.lastBackupSample = result.create.sample.isEmpty
                     ? nil : BackupSample(snapshotID: result.create.archiveID, files: result.create.sample)
-                $0.lastBackupDuration = end.timeIntervalSince(start)
+                $0.lastBackupDuration = elapsed
                 switch result.kind {
-                case .full: $0.lastFullBackupDuration = end.timeIntervalSince(start)
-                case .quick: $0.lastQuickBackupDuration = end.timeIntervalSince(start)
+                case .full: $0.lastFullBackupDuration = elapsed
+                case .quick: $0.lastQuickBackupDuration = elapsed
                 }
                 $0.storedSize = result.storedSize ?? $0.storedSize
                 $0.repositoryID = $0.repositoryID ?? result.repositoryID
@@ -610,18 +630,24 @@ public final class BackupCoordinator {
             }
         } catch {
             record.end = Date()
+            record.awakeDuration = awakeStart.seconds()
             if Task.isCancelled || error is CancellationError {
                 record.outcome = .cancelled
             } else if disk.isRemote, Self.isConnectionLost(error) {
-                // Being away from a server is normal. Automatic runs are skipped quietly; a run someone
-                // started says what happened.
-                record.outcome = trigger == .manual ? .failed : .skipped
-                record.messages = [trigger == .manual
-                    ? "The connection to \(disk.name) dropped. Check that \(disk.name) is on and awake, then try again."
-                    : "The connection to \(disk.name) dropped, so this backup did not finish. Nine Lives tries again when \(disk.name) is reachable."]
-                record.problem = BackupProblem.connectionLost.rawValue
                 record.details = Self.details(error)
-                if trigger != .manual { updateDisk(disk.id) { $0.lastFailure = Date() } }
+                record.outcome = trigger == .manual ? .failed : .skipped
+                if trigger == .scheduled, wakeState.interruptedBySleep(start: start, end: record.end) {
+                    record.postponedForSleep = true
+                    record.messages = ["The Mac went to sleep and the connection to \(disk.name) dropped. Nine Lives will try again when the Mac is awake and connected."]
+                    // Leave the backup due, even if the wake notification arrived before SSH timed out.
+                    retryAfterWake()
+                } else {
+                    record.problem = BackupProblem.connectionLost.rawValue
+                    record.messages = [trigger == .manual
+                        ? "The connection to \(disk.name) dropped. Check that \(disk.name) is on and awake, then try again."
+                        : "The connection to \(disk.name) dropped, so this backup did not finish. Nine Lives tries again when \(disk.name) is reachable."]
+                    if trigger != .manual { updateDisk(disk.id) { $0.lastFailure = Date() } }
+                }
             } else {
                 record.outcome = .failed
                 record.messages = [Self.friendly(error)]
@@ -654,7 +680,7 @@ public final class BackupCoordinator {
         if record.outcome == .success || record.outcome == .warning { scanForOptionalItems() }
         if record.outcome == .success || record.outcome == .warning, !ejected {
             // Verification runs right after a backup when it is due and the disk is still connected.
-            if let d = self.disk(disk.id),
+            if trigger == .manual || wakeState.ready(at: Date()), let d = self.disk(disk.id),
                Policy.isVerificationDue(last: d.lastVerification, now: Date(), everyDays: state.settings.verifyEveryDays),
                mayCheckAgain(d.id) {
                 startVerification(diskID: d.id, byUser: trigger == .manual)
@@ -1017,13 +1043,13 @@ public final class BackupCoordinator {
     public func interruptions(of disk: KnownDisk) -> Interruptions? { Self.interruptions(state.history, diskID: disk.id) }
 
     nonisolated static func interruptions(_ history: [BackupRecord], diskID: String) -> Interruptions? {
-        guard let first = history.lazy.filter({ $0.diskID == diskID }).prefix(while: { $0.outcome == .skipped }).reversed().first
+        guard let first = history.lazy.filter({ $0.diskID == diskID && !$0.postponedForSleep }).prefix(while: { $0.outcome == .skipped }).reversed().first
         else { return nil }
         return Interruptions(count: skippedInARow(history, diskID: diskID), since: first.skippedSince ?? first.start)
     }
 
     nonisolated static func skippedInARow(_ history: [BackupRecord], diskID: String) -> Int {
-        history.lazy.filter { $0.diskID == diskID }.prefix { $0.outcome == .skipped }.reduce(0) { $0 + ($1.repeats ?? 1) }
+        history.lazy.filter { $0.diskID == diskID && !$0.postponedForSleep }.prefix { $0.outcome == .skipped }.reduce(0) { $0 + ($1.repeats ?? 1) }
     }
 
     /// A network failure or dropped connection, as opposed to a problem the user has to fix.
