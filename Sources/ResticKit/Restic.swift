@@ -386,6 +386,7 @@ public final class Restic: Sendable {
     public func listItems(
         repo: ResticRepo,
         snapshot: String,
+        folder: String? = nil,
         handler: @escaping @Sendable (ArchiveItem) -> Void
     ) async throws {
         struct Line: Decodable {
@@ -409,7 +410,8 @@ public final class Restic: Sendable {
                 path: String(path.drop { $0 == "/" }), type: type, size: l.size ?? 0,
                 modified: l.mtime.flatMap(ResticDate.parse)))
         }
-        _ = try await withoutLockIfNeeded { try await self.executeChecked(["ls", snapshot] + $0, repo: repo, onStdoutLine: onLine) }
+        let filter = folder.map { ["/" + $0] } ?? []
+        _ = try await withoutLockIfNeeded { try await self.executeChecked(["ls", snapshot] + filter + $0, repo: repo, onStdoutLine: onLine) }
     }
 
     /// Escapes the characters that `--include` treats as a pattern, so a path only matches itself.

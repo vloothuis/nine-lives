@@ -877,11 +877,16 @@ public final class BackupEngine: Sendable {
                 sample = BackupSample(snapshotID: latest.id, files: files).verificationFiles(count: sampleSize)
             } else {
                 try Task.checkCancellation()
-                // Older engines and snapshots with no usable sample need a catalog.
-                let catalog = try await catalog(for: latest, disk: disk, on: volume) { n in
-                    status("Reading the newest backup… \(n.formatted()) items")
+                // The fallback streams metadata with bounded memory. Never materialize the whole
+                // snapshot on disk just to select a few test files.
+                status("Selecting files from the newest backup…")
+                let sampler = FileSampler()
+                try await restic.listItems(repo: repo, snapshot: latest.id) { item in
+                    guard item.type == .file, (1...20_000_000).contains(item.size),
+                          RestorePlacer.isSafe(item.path), sampler.shouldInspect() else { return }
+                    sampler.keep(SampledFile(path: item.path, size: item.size))
                 }
-                sample = catalog.randomFiles(count: sampleSize).map { SampledFile(path: $0.path, size: $0.size) }
+                sample = BackupSample(snapshotID: latest.id, files: sampler.result).spread(count: sampleSize)
             }
             if !sample.isEmpty {
                 status("Restoring \(sample.count) test files…")

@@ -8,6 +8,7 @@
 //!
 //! See docs/design/backup-engine.md for the design, the protocol and the threat model.
 
+mod browse;
 mod cache;
 mod filter;
 mod gitignored;
@@ -72,17 +73,19 @@ struct Args {
     sources: Vec<PathBuf>,
     watch: Vec<PathBuf>,
     compare_before: Option<i64>,
+    repository_id: Option<String>,
 }
 
 fn parse_args(raw: Vec<String>) -> Result<Args> {
     let mut it = raw.into_iter();
     let mut a = Args { command: it.next().context("usage: nl-engine backup|splice|size|sample|versions ...")?, ..Args::default() };
-    if !matches!(a.command.as_str(), "backup" | "splice" | "size" | "sample" | "versions" | "audit" | "explain") {
+    if !matches!(a.command.as_str(), "backup" | "splice" | "size" | "sample" | "versions" | "audit" | "explain" | "browse") {
         bail!("unknown command {}", a.command);
     }
     while let Some(arg) = it.next() {
         let mut val = || it.next().ok_or_else(|| anyhow!("{arg} needs a value"));
         match arg.as_str() {
+            "--repository-id" => a.repository_id = Some(val()?),
             "--watch" => a.watch.push(PathBuf::from(val()?)),
             "--compare-before" => a.compare_before = Some(val()?.parse()?),
             "--repo" => a.repo = Some(val()?),
@@ -261,6 +264,19 @@ fn run(args: Args) -> Result<()> {
     install_signal_handler()?;
     retry::raise_open_file_limit();
     let out = Out::new(args.command == "backup");
+    if args.command == "browse" {
+        let result = open(&args, &out).and_then(|opened| {
+            if let Some(expected) = &args.repository_id
+                && expected != opened.repo.config().id.to_hex().as_str() {
+                bail!("This repository has changed. Check the backup location before restoring.");
+            }
+            browse::run(opened.repo, &out, &args.tags)
+        });
+        if let Err(e) = &result {
+            out.emit(&json!({"type":"failure","message":format!("{e:#}")}));
+        }
+        return result;
+    }
     if args.command == "sample" {
         let id = args.parent.as_deref().context("sample needs --parent")?;
         let repo = open(&args, &out)?.repo.to_indexed_ids()?;

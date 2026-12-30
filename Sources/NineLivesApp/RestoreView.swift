@@ -11,11 +11,15 @@ struct RestoreView: View {
     @State private var diskID: String?
     @State private var archiveID: String?
     @State private var archives: [ArchiveInfo] = []
-    /// The disks the archive list was read for, so picking another backup does not read it again.
-    @State private var archivesKey: DiskKey?
-    @State private var archive: ArchiveInfo?
-    @State private var catalog: Catalog?
-    @State private var path = ""
+    @State private var session: RestoreBrowser?
+    @State private var sessionDiskID: String?
+    @State private var path = String(NSHomeDirectory().dropFirst())
+    @State private var stopped = false
+    @State private var revision = 0
+    @State private var limited = false
+    @State private var notice: String?
+    @State private var suggestions: [String] = []
+    @State private var displayedSnapshot: String?
     @State private var entries: [CatalogEntry] = []
     @State private var selection = Set<CatalogEntry.ID>()
     @State private var search = ""
@@ -28,16 +32,16 @@ struct RestoreView: View {
     /// The item to select when the chosen backup has loaded.
     @State private var reveal: (archiveID: String, path: String)?
 
-    private var connectedDisks: [KnownDisk] { c.state.disks.filter { c.isConnected($0) } }
-    private var disk: KnownDisk? { connectedDisks.first { $0.id == diskID } ?? connectedDisks.first }
+    private var disk: KnownDisk? {
+        c.state.disks.first { $0.id == diskID } ?? c.state.disks.first { c.isConnected($0) } ?? c.state.disks.first
+    }
+    private var archive: ArchiveInfo? {
+        guard sessionDiskID == disk?.id else { return nil }
+        return archives.first { $0.id == archiveID } ?? archives.first
+    }
     private var selectedEntries: [CatalogEntry] { entries.filter { selection.contains($0.id) } }
     private var isRestoring: Bool { if case .restoring = c.activity { true } else { false } }
-    private var isSearching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
-
-    private struct DiskKey: Equatable {
-        var connected: [String]
-        var disk: String?
-    }
+    private var isSearching: Bool { !loadKey.query.isEmpty }
 
     /// Keeps the disk, because `disk` changes when another one is picked or connected.
     private struct VersionsRequest: Identifiable {
@@ -47,40 +51,75 @@ struct RestoreView: View {
     }
 
     private struct LoadKey: Equatable {
-        var disk: DiskKey
+        var disk: String?
+        var connected: Bool
         var archive: String?
+        var path: String
+        var query: String
+        var revision: Int
+        var stopped: Bool
     }
 
     private var loadKey: LoadKey {
-        LoadKey(disk: DiskKey(connected: connectedDisks.map(\.id), disk: disk?.id), archive: archiveID)
+        LoadKey(disk: disk?.id, connected: disk.map { c.isConnected($0) } ?? false,
+                archive: archiveID, path: path, query: search.trimmingCharacters(in: .whitespacesAndNewlines),
+                revision: revision, stopped: stopped)
     }
 
     var body: some View {
-        Group {
-            if connectedDisks.isEmpty {
-                ContentUnavailableView("Connect a backup disk", systemImage: "externaldrive.badge.questionmark",
-                                       description: Text("Plug in one of your backup disks to browse and restore files."))
-            } else if let loading {
-                VStack(spacing: 12) {
-                    ProgressView().controlSize(.large)
-                    Text(loading)
-                    if loadedCount > 0 { Text("\(loadedCount.formatted()) items").foregroundStyle(.secondary) }
-                    Text("This only takes long the first time.").font(.caption).foregroundStyle(.tertiary)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if catalog != nil {
-                browser
-            } else if let error {
-                ContentUnavailableView("Cannot read the backup", systemImage: "exclamationmark.triangle", description: Text(error))
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if let disk, !c.isConnected(disk) {
+                ContentUnavailableView("Connect " + disk.name, systemImage: "externaldrive.badge.questionmark",
+                    description: Text(disk.isRemote ? "Connect to the network or choose another location." : "Plug in this disk or choose another location."))
+            } else if disk == nil {
+                ContentUnavailableView("No backup locations", systemImage: "externaldrive")
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let loading {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(loading)
+                        if loadedCount > 0 { Text("\(loadedCount.formatted()) items checked").foregroundStyle(.secondary) }
+                        Spacer()
+                        Button("Stop") { stopped = true }
+                    }.padding(10)
+                }
+                if let notice {
+                    Text(notice).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                }
+                if let error {
+                    ContentUnavailableView {
+                        Label("Cannot read the backup", systemImage: "exclamationmark.triangle")
+                    } description: { Text(error) } actions: { Button("Try Again", action: refresh) }
+                } else if stopped && entries.isEmpty {
+                    ContentUnavailableView {
+                        Label("Stopped", systemImage: "stop.circle")
+                    } actions: { Button("Try Again", action: refresh) }
+                } else {
+                    browser
+                }
             }
         }
         .navigationTitle("Restore")
-        .searchable(text: $search, prompt: "Search the backup")
-        .onChange(of: search) { reload() }
-        .onAppear(perform: takeRequestedDisk)
+        .searchable(text: $search, prompt: "Search this backup")
+        .onChange(of: search) { stopped = false }
+        .onAppear {
+            takeRequestedDisk()
+            if diskID == nil { diskID = disk?.id }
+        }
+        .onDisappear { session?.close(); session = nil; sessionDiskID = nil; archives = []; entries = [] }
         .onChange(of: nav.restoreDiskID, takeRequestedDisk)
         .task(id: loadKey) { await load(loadKey) }
+        .task(id: loadKey) {
+            suggestions = []
+            let key = loadKey
+            guard !key.stopped, !key.query.isEmpty, let id = archive?.id else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let paths = await c.folderSuggestions(snapshot: id, query: key.query)
+            if !Task.isCancelled && key == loadKey { suggestions = paths }
+        }
         .originalLocationDialog(isPresented: $confirmOriginal) { restore(.originalLocation($0)) }
         .onChange(of: loadKey.disk) { versionsOf = nil }
         .sheet(item: $versionsOf) { request in
@@ -94,8 +133,6 @@ struct RestoreView: View {
 
     private var browser: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
             Table(entries, selection: $selection) {
                 TableColumn("Name") { e in
                     HStack(spacing: 6) {
@@ -130,25 +167,46 @@ struct RestoreView: View {
                 }
             }
             Divider()
+            if limited { Text("First 300 matches. Refine the search to see others.").font(.callout).padding(5) }
+            if stopped { Text("Search stopped. Results are incomplete.").font(.callout).padding(5) }
             footer
         }
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            if connectedDisks.count > 1 {
-                Picker("Disk", selection: Binding(get: { disk?.id ?? "" }, set: { pick(disk: $0) })) {
-                    ForEach(connectedDisks) { Text($0.name).tag($0.id) }
-                }.labelsHidden().frame(width: 150).disabled(isRestoring)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("Location", selection: Binding(get: { disk?.id ?? "" }, set: pick)) {
+                    if c.state.disks.isEmpty { Text("None").tag("") }
+                    ForEach(c.state.disks) { location in
+                        Text(location.name + (c.isConnected(location) ? "" : " (offline)")).tag(location.id)
+                    }
+                }.disabled(isRestoring)
+                Picker("Backup from", selection: Binding(get: { archive?.id ?? "" }, set: { id in
+                    stopped = false
+                    selection = []
+                    archiveID = id
+                })) {
+                    if archive == nil { Text("Choose a backup").tag("") }
+                    if sessionDiskID == disk?.id {
+                        ForEach(archives) { Text($0.date.formatted(date: .abbreviated, time: .shortened)).tag($0.id) }
+                    }
+                }.disabled(isRestoring || archive == nil)
+                Button("Refresh", systemImage: "arrow.clockwise", action: refresh)
+                    .labelStyle(.iconOnly).disabled(isRestoring || !loadKey.connected)
             }
-            Picker("Backup from", selection: Binding(get: { archive?.id ?? "" }, set: { id in
-                archiveID = id
-            })) {
-                ForEach(archives) { Text($0.date.formatted(date: .abbreviated, time: .shortened)).tag($0.id) }
-            }.frame(width: 260).disabled(isRestoring)
-            Divider().frame(height: 18)
-            breadcrumb
-            Spacer()
+            if archive != nil {
+                HStack {
+                    ScrollView(.horizontal) { breadcrumb }
+                    if !suggestions.isEmpty && isSearching {
+                        Menu("Matching folders") {
+                            ForEach(suggestions, id: \.self) { path in
+                                Button("/" + path) { search = ""; navigate(to: path) }
+                            }
+                        }.fixedSize()
+                    }
+                }
+            }
         }
         .padding(10)
     }
@@ -171,8 +229,10 @@ struct RestoreView: View {
                 RestoreProgressBar(progress: progress)
             } else if let outcome = c.lastRestore {
                 RestoreOutcomeView(outcome: outcome)
-            } else if let error {
-                Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).lineLimit(2)
+            } else if !c.activity.isIdle {
+                Text("Browsing is available. Restore when the current operation finishes.").foregroundStyle(.secondary)
+            } else if isSearching && loading == nil && entries.isEmpty {
+                Text("No matching items").foregroundStyle(.secondary)
             } else {
                 Text(selection.isEmpty ? "Select files or folders to restore" : "\(selection.count) selected")
                     .foregroundStyle(.secondary)
@@ -211,73 +271,100 @@ struct RestoreView: View {
     }
 
     private func navigate(to newPath: String) {
+        stopped = false
+        notice = nil
         path = newPath
         selection = []
-        reload()
     }
 
-    private func reload() {
-        guard let catalog else { return }
-        error = nil
-        entries = isSearching ? catalog.search(search.trimmingCharacters(in: .whitespaces)) : catalog.children(of: path)
-    }
-
-    /// Shows the disk whose readme the user opened in Finder.
     private func takeRequestedDisk() {
         guard let id = nav.restoreDiskID else { return }
         nav.restoreDiskID = nil
         pick(disk: id)
     }
 
-    private func pick(disk id: String) {
-        guard id != disk?.id else { return }
-        diskID = id
-        archiveID = nil
+    private func refresh() {
+        session?.close()
+        session = nil
+        sessionDiskID = nil
+        notice = nil
+        archives = []
+        selection = []
+        entries = []
+        stopped = false
+        revision += 1
     }
 
-    /// Reads the archive list when the disks changed, then the chosen backup's contents.
-    /// A newer load cancels this one; a cancelled load leaves the state to the newer one.
+    private func pick(disk id: String) {
+        diskID = id
+        archiveID = nil
+        search = ""
+        path = String(NSHomeDirectory().dropFirst())
+        reveal = nil
+        refresh()
+    }
+
     private func load(_ key: LoadKey) async {
+        guard key == loadKey else { return }
+        loading = nil
+        guard !key.stopped else { return }
+        entries = []
+        selection = []
         error = nil
-        catalog = nil
-        guard let disk else { loading = nil; return }
+        if !key.path.isEmpty { notice = nil }
+        limited = false
+        loadedCount = 0
+        guard let disk, key.connected else {
+            session?.close()
+            session = nil
+            sessionDiskID = nil
+            archives = []
+            return
+        }
         do {
-            if archivesKey != key.disk {
-                loading = "Reading the list of backups…"
-                // The list of versions can still be stopping when the disks change.
-                while !c.activity.isIdle { try await Task.sleep(for: .milliseconds(200)) }
-                let list = try await c.archives(for: disk)
+            if sessionDiskID != disk.id || session == nil {
+                loading = "Reading backups on " + disk.name + "…"
+                let opened = try await c.openBrowser(for: disk)
                 try Task.checkCancellation()
+                let list = try await opened.archives()
+                try Task.checkCancellation()
+                guard key == loadKey else { return }
+                session = opened
+                sessionDiskID = disk.id
                 archives = list
-                archivesKey = key.disk
             }
-            guard let chosen = archives.first(where: { $0.id == key.archive }) ?? archives.first else {
+            guard let archive, let session else {
                 loading = nil
-                error = "This disk has no backups yet."
+                error = "No backups found on " + disk.name + "."
                 return
             }
-            archive = chosen
-            loading = "Reading the contents of this backup…"
-            loadedCount = 0
-            let counter = ProgressCounter { n in
-                Task { @MainActor in if loadKey == key { loadedCount = n } }
+            displayedSnapshot = archive.id
+            if !key.query.isEmpty { try await Task.sleep(for: .milliseconds(300)) }
+            loading = key.query.isEmpty ? "Reading folder on " + disk.name + "…" : "Searching " + disk.name + "…"
+            let result = try await session.read(snapshot: archive.id, path: key.path, query: key.query) { page in
+                await MainActor.run {
+                    guard key == loadKey, !Task.isCancelled else { return }
+                    entries = page.entries
+                    loadedCount = page.scanned
+                }
             }
-            let read = try await c.catalog(for: chosen, disk: disk) { counter.report($0) }
             try Task.checkCancellation()
-            catalog = read
-            loading = nil
-            search = ""
-            let home = String(NSHomeDirectory().dropFirst())
-            // Another backup can load instead, for example when the disk went away.
-            let target = reveal
-            reveal = nil
-            if let target, target.archiveID == chosen.id {
-                select(target.path)
-            } else {
-                navigate(to: read.entry(at: home) != nil ? home : "")
+            guard key == loadKey else { return }
+            if result.missing && !path.isEmpty {
+                reveal = nil
+                notice = "This folder is absent from the selected backup. Showing the top level."
+                path = ""
+                return
             }
+            entries = result.entries
+            limited = result.limited
+            loading = nil
+            if let target = reveal, target.archiveID == archive.id {
+                selection = [target.path]
+            }
+            reveal = nil
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, key == loadKey else { return }
             loading = nil
             reveal = nil
             self.error = error.localizedDescription
@@ -295,34 +382,19 @@ struct RestoreView: View {
     private func show(_ entry: CatalogEntry, in chosen: ArchiveInfo, of list: [ArchiveInfo]) {
         archives = list
         search = ""
-        if chosen.id == archive?.id { select(entry.path) } else {
-            reveal = (chosen.id, entry.path)
-            archiveID = chosen.id
-        }
-    }
-
-    private func select(_ item: String) {
-        navigate(to: parent(of: item))
-        selection = [item]
+        archiveID = chosen.id
+        reveal = (chosen.id, entry.path)
+        navigate(to: parent(of: entry.path))
+        revision += 1
     }
 
     private func restore(_ target: RestoreTarget) {
-        guard let disk, let archive else { return }
+        guard let disk, let archive, archive.id == displayedSnapshot else { return }
         restore(selectedEntries, from: archive, on: disk, to: target)
     }
 
     private func restore(_ items: [CatalogEntry], from archive: ArchiveInfo, on disk: KnownDisk, to target: RestoreTarget) {
         error = nil
         Task { await c.restore(entries: items, from: archive, disk: disk, target: target) }
-    }
-}
-
-/// Throttles progress callbacks from a background thread.
-final class ProgressCounter: @unchecked Sendable {
-    private var last = 0
-    private let sink: (Int) -> Void
-    init(_ sink: @escaping (Int) -> Void) { self.sink = sink }
-    func report(_ n: Int) {
-        if n - last >= 5000 { last = n; sink(n) }
     }
 }

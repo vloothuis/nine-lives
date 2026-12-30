@@ -30,6 +30,7 @@ test against it.
 nl-engine backup  --repo R [--ssh-json A] --tag T --host H [--parent ID] [--force] [filters] SOURCE...
 nl-engine splice  --repo R [--ssh-json A] --tag T --host H --parent ID --changed FILE [filters] SOURCE...
 nl-engine size    --repo R [--ssh-json A]
+nl-engine browse  --repo R [--ssh-json A] --tag T [--repository-id ID]
 nl-engine sample  --repo R [--ssh-json A] --parent ID
 nl-engine audit   --repo R [--ssh-json A] --parent ID --watch PATH ... [--compare-before UNIX_SECONDS] [filters] -- SOURCES
 nl-engine explain --watch PATH [filters] -- SOURCES
@@ -148,7 +149,7 @@ Verification asks for up to 50 regular files (1 byte to 20 MB) by random walks t
 snapshot. Two slots favour the newest files encountered. The remaining picks are spread over
 the random sample. Restic verifies restored bytes against the recorded content hashes. Each
 successful check advances a per-disk pack partition (1/100 through 100/100). A matching sample from an older engine
-or restic is still usable. If sampling fails or finds nothing, verification uses the catalog.
+or restic is still usable. If sampling fails or finds nothing, verification samples a streaming restic listing in memory.
 
 ### Backup maintenance
 
@@ -375,3 +376,19 @@ lists their immediate children using the backup filters, ignoring entries whose 
 modification times fall during the run. A mismatch invalidates the incremental baseline.
 A full sweep already walks the sources, so it only needs the snapshot counts.
 The explain command uses the same local filters and needs no repository credentials.
+
+## Restore browsing
+
+The browser opens a read-only session per location. It verifies the configured repository ID,
+lists the tagged snapshots and keeps the tree index open. Each stdin line is a JSON object with
+`snapshot`, `path` and `query` strings. An empty initial snapshot requests the dates. Paths are
+relative to the snapshot root. An empty query lists one folder. A search walks that subtree
+first, then the rest of the snapshot, skipping the already visited subtree. Replies are JSON
+lines containing batches, progress and a terminal done, missing or failure message.
+
+The engine keeps up to 16 MiB of decoded directory listings by tree ID in addition to the repository
+index, the active traversal and the normal restic cache. Restore writes no SQLite catalog.
+Changing locations or closing the window closes the session. Cancelling an active read interrupts
+the worker and the next request can start a fresh session with the selected snapshot ID.
+Concurrent browsing reads immutable trees without a repository lock. If retention removes the
+snapshot or repacks its data, refresh to reopen the repository. File restores remain exclusive.

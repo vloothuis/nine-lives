@@ -556,6 +556,8 @@ func fakeVolume(at url: URL, encrypted: Bool) -> VolumeInfo {
         #expect(i.matches("/h/*").count == 2)
         #expect(i.matches("/h/a/b").count == 1)
         #expect(i.node(at: "/h/zz") == nil)
+        #expect(i.suggestions(for: "B") == ["h/a/b"])
+        #expect(i.suggestions(for: "c") == ["h/c"])
         #expect(FolderIndex(data: Data([1, 2, 3])) == nil)
     }
 

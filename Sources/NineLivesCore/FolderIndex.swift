@@ -130,6 +130,24 @@ public struct FolderIndex: Sendable {
         return out
     }
 
+    /// Shortcuts only. The repository confirms the contents when a folder is opened.
+    func suggestions(for query: String, limit: Int = 12) -> [String] {
+        guard count > 1, !query.isEmpty, limit > 0 else { return [] }
+        var result: [String] = []
+        var ancestors = [Int]()
+        for i in 1..<count {
+            if i.isMultiple(of: 1024), Task.isCancelled { break }
+            while let last = ancestors.last, Int(end[last]) <= i { ancestors.removeLast() }
+            ancestors.append(i)
+            if names[Int(name[i])].localizedCaseInsensitiveContains(query) {
+                let path = ancestors.map { names[Int(name[$0])] }.joined(separator: "/")
+                if RestorePlacer.isSafe(path) { result.append(path) }
+                if result.count == limit { break }
+            }
+        }
+        return result
+    }
+
     /// The node for an absolute folder path.
     public func node(at path: String) -> Int? {
         guard count > 0 else { return nil }

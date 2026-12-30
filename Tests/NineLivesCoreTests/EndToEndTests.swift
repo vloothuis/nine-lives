@@ -126,6 +126,14 @@ import ResticKit
         let first = try await backup("first")
         #expect(first.kind == .full)
         #expect(first.storedSize != nil)
+        let browser = try await s.engine.openBrowser(disk: disk, volume: s.volume)
+        defer { browser.close() }
+        let dates = try await browser.archives()
+        #expect(dates.first?.id == first.create.archiveID)
+        let folder = String(s.home.path.dropFirst()) + "/Documents"
+        let page = try await browser.read(snapshot: first.create.archiveID, path: folder)
+        #expect(page.entries.contains { $0.name == "project 3" })
+        #expect(!FileManager.default.fileExists(atPath: s.root.appendingPathComponent("catalogs").path))
         try restoreMatches(s, disk: disk, label: "first")
 
         for round in 1...3 {

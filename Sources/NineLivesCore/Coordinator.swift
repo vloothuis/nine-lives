@@ -897,12 +897,21 @@ public final class BackupCoordinator {
         return try await exclusive("Reading backups…") { try await $0.archives(disk: disk, on: v) }
     }
 
-    public func catalog(for archive: ArchiveInfo, disk: KnownDisk, progress: @escaping @Sendable (Int) -> Void) async throws -> Catalog {
-        if let cached = engine?.catalogs.cached(archiveID: archive.id) { return cached }
-        let v = try access(to: disk)
-        return try await exclusive("Reading backup contents…") {
-            try await $0.catalog(for: archive, disk: disk, on: v, progress: progress)
+    /// Never offer stale results from the full scan underlying a quick backup.
+    public func folderSuggestions(snapshot: String, query: String) async -> [String] {
+        if let record = state.history.first(where: { $0.archiveName == String(snapshot.prefix(8)) }),
+           record.kind == .quick { return [] }
+        let url = store.folderIndexURL
+        let task = Task.detached(priority: .utility) {
+            guard let index = FolderIndex.load(from: url), index.snapshotID == snapshot else { return [String]() }
+            return index.suggestions(for: query)
         }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    public func openBrowser(for disk: KnownDisk) async throws -> RestoreBrowser {
+        guard let engine else { throw EngineError.engineMissing }
+        return try await engine.openBrowser(disk: disk, volume: access(to: disk))
     }
 
     /// False without nl-engine, as in some development builds.
