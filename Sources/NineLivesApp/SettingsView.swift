@@ -6,6 +6,9 @@ struct SettingsView: View {
     @Environment(BackupCoordinator.self) private var c
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @State private var loginError: String?
+    @State private var inspection: String?
+    @State private var inspectionResult = ""
+    @State private var skipTarget: SkipTarget?
     @State private var engineVersion = ""
 
     private func binding<T>(_ kp: WritableKeyPath<BackupSettings, T>) -> Binding<T> {
@@ -69,7 +72,37 @@ struct SettingsView: View {
                 Button("Add Folder…") { addFolder { p in c.updateSettings { if !$0.sources.contains(p) { $0.sources.append(p) } } } }
             }
 
+            Section("Important folders") {
+                Text("Nine Lives warns you if a folder is missing from a new backup. Watching a folder does not override your skip rules.")
+                    .font(.callout).foregroundStyle(.secondary)
+                ForEach(c.state.settings.importantFolders, id: \.self) { path in
+                    HStack {
+                        Text(verbatim: displayPath(path))
+                        Spacer()
+                        Button("Stop Watching") { c.updateSettings { $0.importantFolders.removeAll { $0 == path } } }
+                    }
+                }
+                Button("Watch a Folder…") {
+                    addFolder { path in
+                        inspection = path
+                        if c.state.settings.sources.contains(where: { $0 == "/" || path == $0 || path.hasPrefix($0 + "/") }) {
+                            c.updateSettings { if !$0.importantFolders.contains(path) { $0.importantFolders.append(path) } }
+                        } else {
+                            inspectionResult = "Add this folder under What to back up before watching it."
+                            inspection = nil
+                        }
+                    }
+                }
+            }
+
             Section("Skipped automatically") {
+                Button("Check a File or Folder…") { chooseItem { inspection = $0 } }
+                if let path = inspection {
+                    Text(verbatim: displayPath(path)).font(.callout.bold())
+                }
+                if !inspectionResult.isEmpty {
+                    Text(verbatim: inspectionResult).font(.callout).textSelection(.enabled)
+                }
                 ForEach(ruleCategories, id: \.self) { category in
                     DisclosureGroup {
                         ForEach(c.state.settings.rules.filter { $0.category == category }) { rule in
@@ -84,14 +117,7 @@ struct SettingsView: View {
                         Toggle(category, isOn: categoryBinding(category))
                     }
                 }
-                Button("Skip Another Folder…") {
-                    addFolder { p in
-                        c.updateSettings {
-                            $0.rules.append(ExcludeRule(id: UUID().uuidString, title: displayPath(p), detail: "Added by you",
-                                                        kind: .absolute, value: p, builtIn: false))
-                        }
-                    }
-                }
+                Button("Skip a File or Folder…") { chooseItem { skipTarget = SkipTarget(id: $0) } }
                 Text("Folders that contain a file named .nobackup are skipped too.").font(.caption).foregroundStyle(.secondary)
             }
 
@@ -150,6 +176,23 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")
+        .sheet(item: $skipTarget) { SkipItemSheet(target: $0) }
+        .task(id: Inspection(path: inspection, settings: c.state.settings)) {
+            guard let path = inspection else { return }
+            guard let engine = c.engine?.engine else {
+                inspectionResult = "The built-in backup engine is unavailable."
+                return
+            }
+            inspectionResult = "Checking skip rules…"
+            do {
+                let reason = try await c.state.settings.explain(path, using: engine)
+                if !Task.isCancelled {
+                    inspectionResult = reason ?? "Included by the current rules. Items inside a folder can have their own skip rules."
+                }
+            } catch {
+                if !Task.isCancelled { inspectionResult = error.localizedDescription }
+            }
+        }
         .task(id: c.state.settings.enginePathOverride) {
             engineVersion = (try? await c.engine?.restic.version()) ?? ""
         }
@@ -186,6 +229,21 @@ struct SettingsView: View {
 
     private func displayPath(_ p: String) -> String {
         p.hasPrefix(NSHomeDirectory()) ? "~" + p.dropFirst(NSHomeDirectory().count) : p
+    }
+
+    private struct Inspection: Equatable {
+        let path: String?
+        let settings: BackupSettings
+    }
+
+    private func chooseItem(_ done: (String) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.resolvesAliases = false
+        panel.showsHiddenFiles = true
+        panel.prompt = "Choose"
+        if panel.runModal() == .OK, let url = panel.url { done(url.path) }
     }
 
     private func addFolder(_ done: (String) -> Void) {

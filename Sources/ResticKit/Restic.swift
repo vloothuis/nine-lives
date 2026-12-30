@@ -444,11 +444,12 @@ public final class Restic: Sendable {
         snapshot: String,
         paths: [String],
         destination: URL,
+        verify: Bool = false,
         progress: @escaping @Sendable (_ done: Int64, _ total: Int64) -> Void = { _, _ in }
     ) async throws -> [ResticItemError] {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         return try await withoutLockIfNeeded { extra in
-            try await self.itemErrors(self.restoreArguments(snapshot, paths, destination) + extra, repo: repo) { m in
+            try await self.itemErrors(self.restoreArguments(snapshot, paths, destination) + (verify ? ["--verify"] : []) + extra, repo: repo) { m in
                 if m.message_type == "status", let done = m.bytes_restored, let total = m.total_bytes { progress(done, total) }
             }
         }

@@ -558,13 +558,13 @@ public final class BackupCoordinator {
         let start = Date()
         let awakeStart = SuspendingClock.now
         beginKeepAwake("Backing up to \(disk.name)")
-        defer { endKeepAwake() }
         var record = BackupRecord(diskID: disk.id, diskName: disk.name, start: start, end: start, outcome: .success, trigger: trigger)
         record.fullDiskAccess = BackupEngine.fullDiskAccess()
         var createdFolders: FolderCollector?
         var snapshotID = ""
         var ejected = false
         var ejectProblem = false
+        var checkedBeforeEject = false
 
         do {
             var disk = disk
@@ -604,6 +604,7 @@ public final class BackupCoordinator {
                 $0.remote = result.disk.remote
                 $0.legacyFolder = result.disk.legacyFolder
                 $0.lastPrune = result.disk.lastPrune
+                $0.coverage = result.disk.coverage
                 $0.lastBackup = end
                 $0.lastBackupStats = result.create.stats
                 $0.lastBackupSample = result.create.sample.isEmpty
@@ -624,9 +625,23 @@ public final class BackupCoordinator {
                     $0.name = volume.name
                 }
             }
+            if let problem = result.disk.coverage?.problems.first {
+                notifier.post(title: "Check folder coverage on " + disk.name, body: problem, id: "coverage-" + disk.id, sound: true)
+            }
             unreachableServers.remove(disk.id)
             if trigger == .plugIn, state.settings.ejectAfterPlugIn, !disk.isRemote {
-                do { try eject(disk); ejected = true } catch { ejectProblem = true }
+                if let current = self.disk(disk.id),
+                   Policy.isVerificationDue(last: current.lastVerification, now: Date(), everyDays: state.settings.verifyEveryDays),
+                   mayCheckAgain(current.id), !Task.isCancelled {
+                    checkedBeforeEject = true
+                    activity = .verifying(diskID: current.id, "Checking before ejection…")
+                    await ProcessPriority.$current.withValue(nil) {
+                        await performVerification(engine: engine, disk: current, volume: volume, byUser: false)
+                    }
+                }
+                if !Task.isCancelled, state.settings.ejectAfterPlugIn, connectedVolume(for: disk) != nil {
+                    do { try eject(disk); ejected = true } catch { ejectProblem = true }
+                }
             }
         } catch {
             record.end = Date()
@@ -671,6 +686,7 @@ public final class BackupCoordinator {
             }
         }
 
+        endKeepAwake()
         addRecord(record)
         if let folders = createdFolders { saveFolderIndex(folders, snapshotID: snapshotID, record: record) }
         activity = .idle
@@ -678,7 +694,7 @@ public final class BackupCoordinator {
         notifyBackupFinished(record, disk: disk, ejected: ejected, ejectProblem: ejectProblem)
         currentTask = nil
         if record.outcome == .success || record.outcome == .warning { scanForOptionalItems() }
-        if record.outcome == .success || record.outcome == .warning, !ejected {
+        if record.outcome == .success || record.outcome == .warning, !ejected, !checkedBeforeEject, !Task.isCancelled {
             // Verification runs right after a backup when it is due and the disk is still connected.
             if trigger == .manual || wakeState.ready(at: Date()), let d = self.disk(disk.id),
                Policy.isVerificationDue(last: d.lastVerification, now: Date(), everyDays: state.settings.verifyEveryDays),
@@ -783,56 +799,65 @@ public final class BackupCoordinator {
         // Verification can start at the end of a backup; it must not inherit that backup's priority.
         currentTask = ProcessPriority.$current.withValue(nil) { Task {
             defer { endKeepAwake() }
-            do {
-                let summary = try await engine.verify(disk: disk, on: volume) { [weak self] text in
-                    Task { @MainActor in
-                        if case .verifying(let id, _) = self?.activity { self?.activity = .verifying(diskID: id, text) }
-                    }
-                }
-                // A disk that disappears during a check gives errors that say nothing about its backups.
-                if !summary.passed, Self.isGone(volume) { throw EngineError.diskNotConnected(disk.name) }
-                checkStopped[diskID] = nil
-                updateDisk(diskID) { $0.lastVerification = summary; $0.checkFailure = nil }
-                if !summary.passed {
-                    notifier.post(title: "Backup check found a problem", body: summary.problems.first ?? "Open Nine Lives for details.",
-                                  id: "verify-\(diskID)", sound: true)
-                }
-            } catch let failure {
-                let error = Self.checkError(failure, volume: volume, disk: disk)
-                if Task.isCancelled || error is CancellationError {
-                    // Stopped: the previous result stays.
-                } else if disk.isRemote, Self.isConnectionLost(error) {
-                    // The check learned nothing about the backups, so the previous result stays and the check
-                    // stays due. A scheduled check waits like a skipped backup; the next good backup starts it.
-                    backupLog.info("Check of \(disk.name, privacy: .private) stopped: connection lost")
-                    let message = "The connection to \(disk.name) dropped. Check that \(disk.name) is on and awake, then try again."
-                    updateDisk(diskID) {
-                        $0.checkFailure = CheckFailure(date: Date(), message: message, details: Self.details(error),
-                                                       problem: BackupProblem.connectionLost.rawValue)
-                        if !byUser { $0.lastFailure = Date() }
-                    }
-                    if byUser {
-                        notifier.post(title: "The check did not finish", body: message, id: "verify-\(diskID)", sound: false)
-                    }
-                } else if Self.preventsCheck(error, remote: disk.isRemote) {
-                    checkStopped[diskID] = Date()
-                    // A check writes its test files on this Mac, not on the backup location.
-                    let macFull = Self.isOutOfSpace(error)
-                    let message = macFull ? "This Mac is almost out of disk space, so the check could not finish." : Self.friendly(error)
-                    updateDisk(diskID) {
-                        $0.checkFailure = CheckFailure(date: Date(), message: message, details: Self.details(error),
-                                                       problem: (macFull ? .macFull : BackupProblem(error))?.rawValue)
-                        if !byUser { $0.lastFailure = Date() }
-                    }
-                    notifier.post(title: "The check did not finish", body: message, id: "verify-\(diskID)", sound: byUser)
-                } else {
-                    let summary = VerificationSummary(date: Date(), repositoryOK: false, filesRestored: 0, problems: [Self.friendly(error)])
-                    updateDisk(diskID) { $0.lastVerification = summary; $0.checkFailure = nil }
-                }
-            }
+            await performVerification(engine: engine, disk: disk, volume: volume, byUser: byUser)
             activity = .idle
             currentTask = nil
         } }
+    }
+
+    private func performVerification(engine: BackupEngine, disk: KnownDisk, volume: VolumeInfo?, byUser: Bool) async {
+        let diskID = disk.id
+        do {
+            let summary = try await engine.verify(disk: disk, on: volume) { [weak self] text in
+                Task { @MainActor in
+                    if case .verifying(let id, _) = self?.activity { self?.activity = .verifying(diskID: id, text) }
+                }
+            }
+            // A disk that disappears during a check gives errors that say nothing about its backups.
+            if !summary.passed, Self.isGone(volume) { throw EngineError.diskNotConnected(disk.name) }
+            checkStopped[diskID] = nil
+            updateDisk(diskID) {
+                $0.lastVerification = summary
+                $0.checkFailure = nil
+                if summary.passed { $0.verificationPart = disk.nextVerificationPart }
+            }
+            if !summary.passed {
+                notifier.post(title: "Backup check found a problem", body: summary.problems.first ?? "Open Nine Lives for details.",
+                              id: "verify-\(diskID)", sound: true)
+            }
+        } catch let failure {
+            let error = Self.checkError(failure, volume: volume, disk: disk)
+            if Task.isCancelled || error is CancellationError {
+                // Stopped: the previous result stays.
+            } else if disk.isRemote, Self.isConnectionLost(error) {
+                // The check learned nothing about the backups, so the previous result stays and the check
+                // stays due. A scheduled check waits like a skipped backup; the next good backup starts it.
+                backupLog.info("Check of \(disk.name, privacy: .private) stopped: connection lost")
+                let message = "The connection to \(disk.name) dropped. Check that \(disk.name) is on and awake, then try again."
+                updateDisk(diskID) {
+                    $0.checkFailure = CheckFailure(date: Date(), message: message, details: Self.details(error),
+                                                   problem: BackupProblem.connectionLost.rawValue)
+                    if !byUser { $0.lastFailure = Date() }
+                }
+                if byUser {
+                    notifier.post(title: "The check did not finish", body: message, id: "verify-\(diskID)", sound: false)
+                }
+            } else if Self.preventsCheck(error, remote: disk.isRemote) {
+                checkStopped[diskID] = Date()
+                // A check writes its test files on this Mac, not on the backup location.
+                let macFull = Self.isOutOfSpace(error)
+                let message = macFull ? "This Mac is almost out of disk space, so the check could not finish." : Self.friendly(error)
+                updateDisk(diskID) {
+                    $0.checkFailure = CheckFailure(date: Date(), message: message, details: Self.details(error),
+                                                   problem: (macFull ? .macFull : BackupProblem(error))?.rawValue)
+                    if !byUser { $0.lastFailure = Date() }
+                }
+                notifier.post(title: "The check did not finish", body: message, id: "verify-\(diskID)", sound: byUser)
+            } else {
+                let summary = VerificationSummary(date: Date(), repositoryOK: false, filesRestored: 0, problems: [Self.friendly(error)])
+                updateDisk(diskID) { $0.lastVerification = summary; $0.checkFailure = nil }
+            }
+        }
     }
 
     // MARK: - Free up space

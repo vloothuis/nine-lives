@@ -17,8 +17,11 @@
 <ol>
 <li>Click the menu bar icon, then click <b>Settings</b>.</li>
 <li>Under <b>What to back up</b>, click <b>Add Folder</b> to include another folder.</li>
-<li>Under <b>Skipped automatically</b>, turn rules on or off, or click <b>Skip Another Folder</b>.</li>
+<li>Under <b>Skipped automatically</b>, turn rules on or off, or click <b>Skip a File or Folder</b>.</li>
 </ol>
+<p>Click <b>Check a File or Folder</b> under <b>Skipped automatically</b> to see which current rule applies. This checks your settings. To see the files actually saved, browse a finished backup.</p>
+<p>In <b>Activity</b>, expand <b>All messages</b> and click <b>Skip…</b> beside a file warning. You can choose the item even if it has disappeared, or select a parent folder. Check the path before confirming. The rule applies to future backups on every disk. Turn it off under <b>Skipped automatically → Your own choices</b>.</p>
+<p>Nine Lives backs up work inside Python virtual environments. A <code>pyvenv.cfg</code> file does not exclude its folder. Installed libraries in <code>lib/python*/site-packages</code> are skipped by default. Turn off the installed packages rule under <b>Python</b> if you edit those files directly.</p>
 <p>A folder that contains a file named <code>.nobackup</code> is skipped.</p>
 <h2>Large items</h2>
 <p>Some kinds of items, such as virtual machines, are skipped by default. After a backup, Nine Lives may ask about items of 2 GB or more; choose <b>Back Up</b> or <b>Skip</b> in the Nine Lives window. To include other items, turn off the rule in <b>Settings</b>.</p>

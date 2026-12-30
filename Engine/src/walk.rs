@@ -154,6 +154,48 @@ impl Walker {
         !self.keep(&markers, &name.to_os_string(), path, &m)
     }
 
+    /// A marker leaves the directory itself in the snapshot but hides its contents.
+    pub fn blocking_marker(&self, path: &Path) -> Option<String> {
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+            return self.markers_in(path).first().map(|m| m.name.clone());
+        }
+        None
+    }
+
+    /// Explain the first blocked component, including a marker anywhere above the item.
+    pub fn reason(&self, path: &Path, patterns: &[String]) -> Result<Option<String>> {
+        let Some(root) = self.roots().find(|r| path.starts_with(r)) else {
+            return Ok(Some("Outside the selected backup folders.".into()));
+        };
+        if !crate::is_clean(path) { bail!("invalid path"); }
+        let mut dir = root.clone();
+        for part in path.strip_prefix(root)?.iter() {
+            let item = dir.join(part);
+            let meta = std::fs::symlink_metadata(&item)?;
+            for tag in self.markers_in(&dir) {
+                if part != std::ffi::OsStr::new(&tag.name) {
+                    return Ok(Some(format!("{} excludes the contents of this folder.", dir.join(&tag.name).display())));
+                }
+            }
+            if self.filter.patterns.excludes(&item) {
+                let rule = patterns.iter().rev().find(|p| !p.starts_with('!') &&
+                    PatternList::new(&[p.as_str()]).excludes(&item));
+                return Ok(Some(format!("{} matches the skip rule “{}”.", item.display(), rule.map_or("", String::as_str))));
+            }
+            if meta.is_dir() && !self.filter.patterns.keeps(&item) && self.filter.gitignored.excludes(&dir, &item) {
+                return Ok(Some(format!("Git ignores {} and its name matches a developer skip rule.", item.display())));
+            }
+            if self.filter.one_file_system && self.root_device(&item) != Some(meta.dev()) {
+                return Ok(Some(format!("{} is on another volume. Only the mount folder is saved.", item.display())));
+            }
+            if meta.is_symlink() && item != path {
+                return Ok(Some(format!("{} is a link. Its target is not followed.", item.display())));
+            }
+            dir = item;
+        }
+        Ok(None)
+    }
+
     /// Lists one folder: its entries in byte order, with excluded ones left out.
     /// Fails when the folder cannot be read. Unreadable entries are reported and left out.
     /// A busy error is retried by reading the folder again from the start.

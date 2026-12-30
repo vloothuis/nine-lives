@@ -81,6 +81,7 @@ public enum ExistingRepository: Equatable, Sendable {
 
 /// Work after the snapshot is saved, shown in place of the file being read.
 public enum FinishingStep: Sendable, Equatable {
+    case checkingFolders
     case cleaningUp
     case measuring
 }
@@ -443,6 +444,8 @@ public final class BackupEngine: Sendable {
         d.storedSize = nil
         d.lastBackupStats = nil
         d.lastVerification = nil
+        d.verificationPart = nil
+        d.coverage = nil
         return MigrationResult(disk: d, warning: warning)
     }
 
@@ -568,7 +571,8 @@ public final class BackupEngine: Sendable {
             sources: sources, excludePatterns: settings.excludePatterns(), includePatterns: settings.includePatterns,
             excludeIfPresent: [".nobackup"] + settings.excludeMarkers,
             excludeGitignored: settings.excludeGitignored, host: Machine.backupHost, tag: Self.tag)
-        let made: MadeBackup
+        let started = Date()
+        var made: MadeBackup
         if let engine, !settings.useResticBackup {
             made = try await engineBackup(engine, disk: disk, repo: repo, options: options, timer: &timer, starting: starting, progress: progress)
         } else {
@@ -582,9 +586,31 @@ public final class BackupEngine: Sendable {
         let created = made.create
 
         var warnings: [String] = []
+        var updated = disk
+        if let engine {
+            finishing(.checkingFolders)
+            var coverage = disk.coverage ?? FolderCoverage()
+            let compare = made.kind == .quick && coverage.comparisonDue(at: started)
+            do {
+                let rows = try await engine.audit(repo: repo, snapshot: created.archiveID, options: options,
+                                                  folders: settings.watchedFolders(), compareBefore: compare ? started : nil)
+                warnings += coverage.record(rows, settings: settings, comparedAt: compare ? started : nil)
+                if rows.contains(where: { $0.differences > 0 }) {
+                    // A missed change means the next backup must establish a new baseline.
+                    made.incremental = nil
+                }
+                updated.coverage = coverage
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                warnings.append("Could not check folder coverage. " + error.localizedDescription)
+            }
+            timer.finish("folder coverage")
+        } else if !settings.importantFolders.isEmpty {
+            warnings.append("Could not check important folders because the backup engine is unavailable.")
+        }
         finishing(.cleaningUp)
         let prune = needsRoom || isLow() || Self.pruneDue(last: disk.lastPrune, now: Date())
-        var updated = disk
         do {
             try await recovering(repo) {
                 try await restic.forget(repo: repo, retention: settings.retention, tag: Self.tag, prune: false)
@@ -836,8 +862,8 @@ public final class BackupEngine: Sendable {
         let repo = try repo(for: disk, on: volume)
         var problems: [String] = []
 
-        status("Checking the backup folder…")
-        let check = try await recovering(repo) { try await restic.check(repo: repo, readDataSubset: "1%") }
+        status("Checking the backup folder and data part \(disk.nextVerificationPart) of 100…")
+        let check = try await recovering(repo) { try await restic.check(repo: repo, readDataSubset: "\(disk.nextVerificationPart)/100") }
         if !check.passed { problems += check.messages.isEmpty ? ["The backup folder has errors."] : check.messages }
 
         status("Looking up the newest backup…")
@@ -848,7 +874,7 @@ public final class BackupEngine: Sendable {
             if let recorded = disk.lastBackupSample, recorded.snapshotID == latest.id, !recorded.files.isEmpty {
                 sample = recorded.spread(count: sampleSize)
             } else if let engine, let files = try? await engine.sample(repo: repo, snapshot: latest.id), !files.isEmpty {
-                sample = BackupSample(snapshotID: latest.id, files: files).spread(count: sampleSize)
+                sample = BackupSample(snapshotID: latest.id, files: files).verificationFiles(count: sampleSize)
             } else {
                 try Task.checkCancellation()
                 // Older engines and snapshots with no usable sample need a catalog.
@@ -861,7 +887,7 @@ public final class BackupEngine: Sendable {
                 status("Restoring \(sample.count) test files…")
                 let temp = FileManager.default.temporaryDirectory.appendingPathComponent("NineLives-verify-\(UUID().uuidString)")
                 defer { try? FileManager.default.removeItem(at: temp) }
-                let failed = try await restic.restore(repo: repo, snapshot: latest.id, paths: sample.map(\.path), destination: temp)
+                let failed = try await restic.restore(repo: repo, snapshot: latest.id, paths: sample.map(\.path), destination: temp, verify: true)
                 // The test files are written on this Mac, so a full Mac says nothing about the backups.
                 if let full = failed.first(where: { ResticError(exitCode: 1, messages: [$0.message]).isOutOfSpace }) {
                     throw ResticError(exitCode: 1, messages: [full.message])

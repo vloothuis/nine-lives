@@ -11,7 +11,12 @@
 <body>
 <nav><a href="index.html">Nine Lives Help</a></nav>
 <h1>Check your backups</h1>
-<p>Nine Lives regularly checks the backup folder and restores a few files as a test. By default this happens every month.</p>
+<h2>Check folder coverage</h2>
+<p>After a backup, Nine Lives checks the snapshot for your backup sources, standard home folders and folders you mark in <b>Settings → Important folders</b>. It warns if a watched folder loses all its entries or a folder with at least ten entries loses 90% or more. Missing important folders and missing sources cause warnings even on the first backup.</p>
+<p>Once a day when a quick backup runs, Nine Lives also compares the names, file sizes and modification times directly inside those folders with your Mac. It skips recent changes made during backup. A mismatch triggers a full scan on the next backup. Add a nested folder to Important folders to check its immediate contents too.</p>
+<h2>Check stored data</h2>
+<p>Every 30 days by default, Nine Lives checks the repository structure and one of 100 groups of data packs. Each disk advances to the next group after a successful check. A full cycle takes 100 successful checks. Nine Lives restores up to five files to a temporary folder, favouring recently modified files, and verifies their contents against the hashes in the snapshot.</p>
+<p>For a plug-in backup with automatic ejection enabled, a scheduled check runs before ejection when due. Wait for the disk to disappear from Finder before unplugging it.</p>
 <p>To check now, click the gear button next to the disk or server, then choose <b>Check Backups</b>. The result appears under <b>Last check</b> in the <b>Details</b> of the disk. If the check could not run, the disk says why.</p>
 <p>If a check reports a problem, make a new backup to another disk before you change anything on this one.</p>
 </body>

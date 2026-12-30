@@ -108,11 +108,20 @@ private struct RecordDetail: View {
     @Environment(BackupCoordinator.self) private var c
     let record: BackupRecord
 
+    @State private var skipTarget: SkipTarget?
+
     private var messageList: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(record.messages.enumerated()), id: \.offset) { _, m in
-                Text(m).font(.callout).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(verbatim: m).font(.callout).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if record.outcome == .warning, let path = BackupNotes.itemPath(in: m),
+                       !c.state.settings.skipChoices(for: path).isEmpty {
+                        Button("Skip…") { skipTarget = SkipTarget(id: path) }
+                            .buttonStyle(.link).help("Skip this item or a parent folder")
+                    }
+                }
             }
         }
     }
@@ -203,6 +212,7 @@ private struct RecordDetail: View {
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .sheet(item: $skipTarget) { SkipItemSheet(target: $0) }
     }
 
     private func row(_ label: String, _ value: String) -> some View {

@@ -193,6 +193,12 @@ public enum BackupNotes {
         return out
     }
 
+    /// Also available for vanished items, which are omitted from grouped notes.
+    public static func itemPath(in message: String) -> String? {
+        guard itemErrorPrefixes.contains(where: message.hasPrefix) else { return nil }
+        return path(in: message)
+    }
+
     /// The absolute path in a message such as "open /a/b: permission denied".
     static func path(in message: String) -> String? {
         guard let start = message.range(of: " /"), let end = message.range(of: ": ", options: .backwards),

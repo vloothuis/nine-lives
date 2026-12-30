@@ -129,6 +129,7 @@ public enum DefaultRules {
 
 public struct BackupSettings: Codable, Equatable, Sendable {
     public var sources: [String]
+    public var importantFolders: [String] = []
     public var rules: [ExcludeRule]
     public var retention: Retention
     /// Minutes between backups while a disk stays connected.
@@ -180,6 +181,7 @@ public struct BackupSettings: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = BackupSettings()
+        importantFolders = try c.decodeIfPresent([String].self, forKey: .importantFolders) ?? []
         sources = try c.decodeIfPresent([String].self, forKey: .sources) ?? d.sources
         rules = try c.decodeIfPresent([ExcludeRule].self, forKey: .rules) ?? d.rules
         retention = try c.decodeIfPresent(Retention.self, forKey: .retention) ?? d.retention
@@ -228,10 +230,19 @@ public struct BackupSettings: Codable, Equatable, Sendable {
 
     /// Adds rules introduced in newer versions and keeps the user's choices for the rest.
     public mutating func mergeDefaultRules() {
-        for d in DefaultRules.all {
+        // Old installations persist the whole catalog. A stray pyvenv.cfg could hide Downloads.
+        let retired: Set<String> = ["marker:pyvenv.cfg", "anywhere:.venv", "home:.virtualenvs",
+                                    "home:.local/share/virtualenvs"]
+        let oldEnvironments = rules.filter { $0.builtIn && retired.contains($0.id) }
+        rules.removeAll { $0.builtIn && retired.contains($0.id) }
+        for var d in DefaultRules.all {
             if let i = rules.firstIndex(where: { $0.id == d.id }) {
                 if rules[i].builtIn { rules[i].category = d.category; rules[i].ask = d.ask }
             } else {
+                // Respect installations that opted out of skipping Python environments.
+                if d.id == "anywhere:lib/python*/site-packages", !oldEnvironments.isEmpty {
+                    d.enabled = oldEnvironments.contains(where: \.enabled)
+                }
                 rules.append(d)
             }
         }
@@ -262,9 +273,18 @@ public struct BackupSample: Codable, Equatable, Sendable {
         self.files = files
     }
 
+    /// Reserve up to two places for the newest files the engine found.
+    func verificationFiles(count: Int) -> [SampledFile] {
+        guard count > 0 else { return [] }
+        let first = min(2, count, files.count)
+        let rest = BackupSample(snapshotID: snapshotID, files: Array(files.dropFirst(first)))
+        return Array(files.prefix(first)) + rest.spread(count: count - first)
+    }
+
     /// Up to `count` files spread evenly over the sample.
     public func spread(count: Int) -> [SampledFile] {
-        guard files.count > count, count > 0 else { return files }
+        guard count > 0 else { return [] }
+        guard files.count > count else { return files }
         return (0..<count).map { files[$0 * files.count / count] }
     }
 }
@@ -318,6 +338,8 @@ public struct KnownDisk: Codable, Identifiable, Equatable, Sendable {
     /// How long the last quick backup took, which reads only changed folders.
     public var lastQuickBackupDuration: TimeInterval?
     public var lastVerification: VerificationSummary?
+    public var verificationPart: Int?
+    public var coverage: FolderCoverage?
     /// Files picked during the last backup, so verification can test restores without listing the whole snapshot.
     public var lastBackupSample: BackupSample?
     public var capacity: Int64?

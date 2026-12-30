@@ -70,17 +70,21 @@ struct Args {
     gitignored: Vec<String>,
     one_file_system: bool,
     sources: Vec<PathBuf>,
+    watch: Vec<PathBuf>,
+    compare_before: Option<i64>,
 }
 
 fn parse_args(raw: Vec<String>) -> Result<Args> {
     let mut it = raw.into_iter();
     let mut a = Args { command: it.next().context("usage: nl-engine backup|splice|size|sample|versions ...")?, ..Args::default() };
-    if !matches!(a.command.as_str(), "backup" | "splice" | "size" | "sample" | "versions") {
+    if !matches!(a.command.as_str(), "backup" | "splice" | "size" | "sample" | "versions" | "audit" | "explain") {
         bail!("unknown command {}", a.command);
     }
     while let Some(arg) = it.next() {
         let mut val = || it.next().ok_or_else(|| anyhow!("{arg} needs a value"));
         match arg.as_str() {
+            "--watch" => a.watch.push(PathBuf::from(val()?)),
+            "--compare-before" => a.compare_before = Some(val()?.parse()?),
             "--repo" => a.repo = Some(val()?),
             "--ssh-json" => a.ssh = Some(serde_json::from_str(&val()?).context("--ssh-json must be a JSON array of strings")?),
             "--cache-dir" => a.cache_dir = Some(PathBuf::from(val()?)),
@@ -272,6 +276,22 @@ fn run(args: Args) -> Result<()> {
     let filter = Arc::new(build_filter(&args)?);
     let sources = walk::normalize_sources(&args.sources)?;
     let walker = Walker::new(filter, out.clone(), &sources)?;
+    if args.command == "explain" {
+        let path = args.watch.first().context("missing item to inspect")?;
+        let reason = walker.reason(path, &args.excludes)?.or_else(|| {
+            walker.blocking_marker(path).map(|name| format!("{name} excludes the other items inside this folder."))
+        });
+        out.emit(&json!({"type": "explanation", "reason": reason}));
+        return Ok(());
+    }
+    if args.command == "audit" {
+        let id = args.parent.as_deref().context("missing snapshot")?;
+        let repo = open(&args, &out)?.repo.to_indexed_ids()?;
+        let snap = repo.get_snapshot_from_str(id, |_| true)?;
+        let rows = splice::audit(&repo, snap.tree, &walker, &args.watch, args.compare_before)?;
+        out.emit(&json!({"type": "coverage", "snapshot": snap.id.to_hex().to_string(), "folders": rows}));
+        return Ok(());
+    }
     let Opened { repo, store, codec, lock: slot } = open(&args, &out)?;
 
     ACQUIRING.store(true, Ordering::SeqCst);

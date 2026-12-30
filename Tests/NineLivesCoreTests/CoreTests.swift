@@ -69,7 +69,8 @@ func tempDir() throws -> URL {
 
     @Test func markerRulesAreNotPatterns() {
         let s = BackupSettings()
-        #expect(s.excludeMarkers.contains("pyvenv.cfg"))
+        #expect(s.excludeMarkers.contains("project.assets.json"))
+        #expect(!s.excludeMarkers.contains("pyvenv.cfg"))
         #expect(!s.excludePatterns(home: "/h").contains { $0.contains("pyvenv.cfg") })
     }
 

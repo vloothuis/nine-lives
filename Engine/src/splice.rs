@@ -567,3 +567,45 @@ mod tests {
         assert_eq!(tree.names.get().unwrap().len(), tree.nodes.len() - 1);
     }
 }
+
+/// Only read the watched trees. On a scheduled comparison use an independent listing
+/// even if FSEvents reported nothing. Ignore files touched since the backup began.
+pub fn audit(repo: &Repo, root: TreeId, walker: &Walker, folders: &[PathBuf], before: Option<i64>) -> Result<Vec<serde_json::Value>> {
+    let mut stored = Stored::new(root);
+    let mut rows = vec![];
+    for path in folders {
+        if !path.is_absolute() || !crate::is_clean(path) { bail!("invalid folder"); }
+        let tree = stored.subtree(repo, path)?.map(|id| stored.tree(repo, id)).transpose()?;
+        let mut differences = 0;
+        let mut example = None;
+        let mut problem = None;
+        if let Some(start) = before {
+            match walker.reason(path, &[]) {
+                Ok(None) if !std::fs::symlink_metadata(path)?.is_dir() => problem = Some("Not a folder".into()),
+                Ok(None) => match walker.list(path) {
+                    Ok(entries) => for entry in entries {
+                        let n = &entry.node;
+                        if !(n.is_dir() || n.node_type == NodeType::File)
+                            || n.meta.ctime.is_none_or(|t| t.as_second() >= start)
+                            || n.meta.mtime.is_none_or(|t| t.as_second() >= start) {
+                            continue;
+                        }
+                        let found = tree.as_ref().and_then(|t| t.find(&n.name()));
+                        if found.is_none_or(|old| old.node_type != n.node_type ||
+                            (!n.is_dir() && (old.meta.size != n.meta.size || old.meta.mtime != n.meta.mtime))) {
+                            differences += 1;
+                            example.get_or_insert(entry.path);
+                        }
+                    },
+                    Err(e) => problem = Some(e.to_string()),
+                },
+                Ok(Some(_)) => (), // outside the sources or excluded
+                Err(e) => problem = Some(e.to_string()),
+            }
+        }
+        let marker = tree.as_ref().filter(|t| t.nodes.len() <= 1).and_then(|_| walker.blocking_marker(path));
+        rows.push(serde_json::json!({"path": path, "count": tree.map(|t| t.nodes.len()), "marker": marker,
+                                    "differences": differences, "example": example, "problem": problem}));
+    }
+    Ok(rows)
+}

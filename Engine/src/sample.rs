@@ -36,6 +36,8 @@ pub fn sample(repo: &Repo, root: TreeId) -> Result<Vec<Value>> {
     let mut rng = Rng::new();
     let mut trees: HashMap<TreeId, Tree> = HashMap::new();
     let mut picked: HashMap<PathBuf, u64> = HashMap::new();
+    // Keep the newest eligible files seen along random walks, even in very wide folders.
+    let mut newest = std::collections::BTreeSet::new();
     for _ in 0..ATTEMPTS {
         if picked.len() >= COUNT {
             break;
@@ -43,7 +45,17 @@ pub fn sample(repo: &Repo, root: TreeId) -> Result<Vec<Value>> {
         let (mut id, mut path) = (root, PathBuf::from("/"));
         loop {
             if !trees.contains_key(&id) {
-                _ = trees.insert(id, repo.get_tree(&id)?);
+                let tree = repo.get_tree(&id)?;
+                for n in &tree.nodes {
+                    if n.node_type == NodeType::File && (1..=MAX_SIZE).contains(&n.meta.size)
+                        && let Some(t) = n.meta.mtime
+                        && (newest.len() < 2 || newest.first().is_none_or(|(time, _, _)| t >= *time))
+                    {
+                        newest.insert((t, path.join(n.name()), n.meta.size));
+                        if newest.len() > 2 { newest.pop_first(); }
+                    }
+                }
+                _ = trees.insert(id, tree);
             }
             let candidates: Vec<_> = trees[&id]
                 .nodes
@@ -66,10 +78,17 @@ pub fn sample(repo: &Repo, root: TreeId) -> Result<Vec<Value>> {
             }
         }
     }
+    let mut priority = vec![];
+    for (_, path, size) in newest.into_iter().rev() {
+        picked.remove(&path);
+        priority.push((path, size));
+    }
     let mut out: Vec<_> = picked.into_iter().collect();
     out.sort();
-    Ok(out
+    priority.extend(out);
+    Ok(priority
         .into_iter()
+        .take(COUNT)
         .map(|(p, size)| json!({"path": p.to_string_lossy(), "size": size}))
         .collect())
 }

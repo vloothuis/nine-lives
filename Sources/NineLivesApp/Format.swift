@@ -31,6 +31,7 @@ enum Fmt {
     /// The backup's kind and rough time left, for progress views.
     static func backupStatus(_ info: ProgressInfo) -> String {
         switch info.finishing {
+        case .checkingFolders: return "Backup saved · Checking folders"
         case .cleaningUp: return "Backup saved · Removing old backups"
         case .measuring: return "Backup saved · Measuring disk use"
         case nil: break

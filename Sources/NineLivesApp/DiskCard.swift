@@ -196,6 +196,12 @@ struct DiskCard: View {
             row("Protection", disk.mode == .authenticated
                 ? "Disk is encrypted. Backups are tamper-proof."
                 : "Backups are encrypted with a passphrase.")
+            if let date = disk.coverage?.lastComparison {
+                row("Folder comparison", date.formatted(date: .abbreviated, time: .shortened))
+            }
+            if let part = disk.verificationPart {
+                row("Last data part checked", "\(part) of 100")
+            }
             row("Last check", disk.lastVerification.map { v in
                 (v.passed ? "Passed" : "Problem found") + ", " + v.date.formatted(date: .abbreviated, time: .omitted)
             } ?? "Not yet")

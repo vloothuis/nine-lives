@@ -103,6 +103,7 @@ import ResticKit
 
         var disk = try await s.engine.createDisk(on: s.volume, passphrase: "e2e pass")
         var settings = BackupSettings(sources: [s.home.path])
+        settings.importantFolders = [s.home.appendingPathComponent("Documents").path]
         settings.rules = DefaultRules.all
         settings.rules.append(ExcludeRule(id: "t", title: "t", detail: "", kind: .absolute,
                                           value: s.home.path + "/Library/Caches", builtIn: false))
@@ -112,6 +113,9 @@ import ResticKit
             if r.kind == .quick, let previous = disk.storedSize {
                 #expect(r.storedSize == previous + r.create.stats.compressedSize)
             }
+            #expect(r.disk.coverage?.problems == [])
+            #expect(r.disk.coverage?.counts[settings.importantFolders[0]] != nil)
+            if r.kind == .quick { #expect(r.disk.coverage?.lastComparison != nil) }
             disk = r.disk
             disk.storedSize = r.storedSize
             disk.incremental = r.incremental

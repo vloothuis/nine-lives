@@ -31,6 +31,8 @@ nl-engine backup  --repo R [--ssh-json A] --tag T --host H [--parent ID] [--forc
 nl-engine splice  --repo R [--ssh-json A] --tag T --host H --parent ID --changed FILE [filters] SOURCE...
 nl-engine size    --repo R [--ssh-json A]
 nl-engine sample  --repo R [--ssh-json A] --parent ID
+nl-engine audit   --repo R [--ssh-json A] --parent ID --watch PATH ... [--compare-before UNIX_SECONDS] [filters] -- SOURCES
+nl-engine explain --watch PATH [filters] -- SOURCES
 nl-engine versions --repo R [--ssh-json A] --tag T -- PATH
 ```
 
@@ -143,7 +145,9 @@ There is one JSON object per line on standard output:
 - `{"type":"sample","snapshot_id":"...","sample":[{"path":"...","size":N}]}` from the sample command.
 
 Verification asks for up to 50 regular files (1 byte to 20 MB) by random walks through the latest
-snapshot. This avoids reloading the index after every backup. A matching sample from an older engine
+snapshot. Two slots favour the newest files encountered. The remaining picks are spread over
+the random sample. Restic verifies restored bytes against the recorded content hashes. Each
+successful check advances a per-disk pack partition (1/100 through 100/100). A matching sample from an older engine
 or restic is still usable. If sampling fails or finds nothing, verification uses the catalog.
 
 ### Backup maintenance
@@ -360,3 +364,14 @@ What must be protected:
   backups with changes made right before each one, a run without changes, and a full backup after a rule
   change. After each round restic restores the newest snapshot, which must match the source, and
   `check --read-data` must pass.
+
+
+## Folder coverage
+
+After writing the snapshot, audit opens the finished repository read-only and looks up the
+watched paths in that exact snapshot. It loads only the trees along those paths and the
+watched directories. Counts are stored per disk. A daily quick-backup comparison independently
+lists their immediate children using the backup filters, ignoring entries whose change or
+modification times fall during the run. A mismatch invalidates the incremental baseline.
+A full sweep already walks the sources, so it only needs the snapshot counts.
+The explain command uses the same local filters and needs no repository credentials.

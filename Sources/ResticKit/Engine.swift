@@ -117,6 +117,11 @@ public final class Engine: Sendable {
         if let cacheDirectory { a += ["--cache-dir", cacheDirectory.path] }
         a += ["--tag", options.tag]
         if let host = options.host { a += ["--host", host] }
+        return a + filterArguments(options)
+    }
+
+    private func filterArguments(_ options: CreateOptions) -> [String] {
+        var a: [String] = []
         if options.excludeCaches { a.append("--exclude-caches") }
         if options.oneFileSystem { a.append("--one-file-system") }
         for m in options.excludeIfPresent { a += ["--exclude-if-present", m] }
@@ -155,14 +160,15 @@ public final class Engine: Sendable {
         return bytes
     }
 
-    private func read(_ command: String, repo: ResticRepo, arguments: [String]) async throws -> (String, Int32) {
+    private func read(_ command: String, repo: ResticRepo?, arguments: [String]) async throws -> (String, Int32) {
         let lines = LockedLines(), stderr = LockedLines()
         var env = ["LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-                   "HOME": NSHomeDirectory(), "NL_ENGINE_PASSWORD": repo.password]
+                   "HOME": NSHomeDirectory()]
+        if let repo { env["NL_ENGINE_PASSWORD"] = repo.password }
         if let v = ProcessInfo.processInfo.environment["NL_ENGINE_SFTP_TIMEOUT"] { env["NL_ENGINE_SFTP_TIMEOUT"] = v }
         let result = try await ProcessRunner.run(
             executable: binary,
-            arguments: [command] + repoArguments(repo) + (cacheDirectory.map { ["--cache-dir", $0.path] } ?? []) + arguments,
+            arguments: [command] + (repo.map(repoArguments) ?? []) + (cacheDirectory.map { ["--cache-dir", $0.path] } ?? []) + arguments,
             environment: env,
             exactArguments: true,
             onStdoutLine: { lines.add($0) },
@@ -173,6 +179,42 @@ public final class Engine: Sendable {
             throw ResticError(exitCode: result.exitCode, messages: text.isEmpty ? ["The backup engine could not read the backups."] : text)
         }
         return (lines.all, result.exitCode)
+    }
+
+    public func explain(path: String, options: CreateOptions) async throws -> String? {
+        struct Reply: Decodable { let type: String; let reason: String? }
+        let (lines, _) = try await read("explain", repo: nil, arguments: ["--watch", path] + filterArguments(options))
+        for line in lines.split(separator: "\n") {
+            if let reply = try? JSONDecoder().decode(Reply.self, from: Data(line.utf8)), reply.type == "explanation" {
+                return reply.reason
+            }
+        }
+        throw ResticError(exitCode: 1, messages: ["Could not check the skip rules."])
+    }
+
+    public struct Coverage: Decodable, Sendable {
+        public let path: String
+        public let count: Int?
+        public let marker: String?
+        public let differences: Int
+        public let example: String?
+        public let problem: String?
+    }
+
+    public func audit(repo: ResticRepo, snapshot: String, options: CreateOptions,
+                      folders: [String], compareBefore: Date?) async throws -> [Coverage] {
+        struct Reply: Decodable { let snapshot: String; let folders: [Coverage] }
+        var args = ["--parent", snapshot]
+        for folder in folders { args += ["--watch", folder] }
+        if let date = compareBefore { args += ["--compare-before", String(Int(date.timeIntervalSince1970))] }
+        let (lines, _) = try await read("audit", repo: repo, arguments: args + filterArguments(options))
+        for line in lines.split(separator: "\n") {
+            if let reply = try? JSONDecoder().decode(Reply.self, from: Data(line.utf8)),
+               reply.snapshot == snapshot, reply.folders.map(\.path) == folders {
+                return reply.folders
+            }
+        }
+        throw ResticError(exitCode: 1, messages: ["Could not confirm the contents of the watched folders."])
     }
 
     /// Pick restore candidates only when verifying, from the exact snapshot about to be tested.
