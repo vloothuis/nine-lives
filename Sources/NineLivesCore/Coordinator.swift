@@ -9,25 +9,43 @@ public struct ProgressInfo: Equatable, Sendable {
     public var bytes: Int64 = 0
     /// Bytes added to the repository so far (after deduplication and compression).
     public var sentBytes: Int64 = 0
-    public var fraction: Double?
     public var currentPath = ""
     public var started = Date()
     /// The backup runs in macOS background mode, so it yields to what the user is doing.
     public var lowPriority = false
     /// Quick or full, once the engine has chosen.
     public var kind: BackupRecord.Kind?
-    /// When the chosen kind of backup began. A failed quick backup is followed by a full one.
+    /// Include preparation in the estimate, just as in the saved duration.
     public var kindStarted = SuspendingClock.now
     /// How long the last backup of the same kind took to this disk, nil when unknown.
     public var expectedDuration: TimeInterval?
     /// Set once the snapshot is saved and the app cleans up or measures the backups.
     public var finishing: FinishingStep?
 
-    /// Rough time left, nil when there is no previous backup of this kind or it already took longer.
+    mutating func begin(_ next: BackupRecord.Kind, on disk: KnownDisk, now: SuspendingClock.Instant = .now) {
+        // If a quick attempt fails, start a fresh estimate for the full backup.
+        if kind != nil && kind != next { kindStarted = now }
+        kind = next
+        // Details and the estimate use the same per-disk measurement. Older
+        // measurements may include sleep until replaced by an awake duration.
+        let previous = next == .quick ? disk.lastQuickBackupDuration : disk.lastFullBackupDuration
+        expectedDuration = previous.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
+
+    public func elapsed(now: SuspendingClock.Instant = .now) -> TimeInterval {
+        max(0, kindStarted.seconds(until: now))
+    }
+
     public func remaining(now: SuspendingClock.Instant = .now) -> TimeInterval? {
         guard let expectedDuration else { return nil }
-        let left = expectedDuration - kindStarted.seconds(until: now)
+        let left = expectedDuration - elapsed(now: now)
         return left > 0 ? left : nil
+    }
+
+    /// The estimate covers the entire run, including cleanup. Never claim completion on a timer.
+    public func fraction(now: SuspendingClock.Instant = .now) -> Double? {
+        guard let expectedDuration, let left = remaining(now: now) else { return nil }
+        return 1 - left / expectedDuration
     }
 }
 
@@ -517,14 +535,8 @@ public final class BackupCoordinator {
     /// Records the kind of backup the engine chose and how long the last one of that kind took.
     private func backupStarting(_ kind: BackupRecord.Kind) {
         guard case .backingUp(let id, var info) = activity else { return }
-        info.kind = kind
-        info.kindStarted = .now
-        info.fraction = nil
-        // A pre-upgrade duration may include a whole night asleep. Wait for
-        // a measured run of this kind before estimating the next one.
-        info.expectedDuration = state.history.first {
-            $0.diskID == id && $0.kind == kind && ($0.outcome == .success || $0.outcome == .warning)
-        }?.awakeDuration
+        guard let disk = disk(id) else { return }
+        info.begin(kind, on: disk)
         activity = .backingUp(diskID: id, info)
     }
 
@@ -532,12 +544,9 @@ public final class BackupCoordinator {
         guard case .backingUp(let id, var info) = activity else { return }
         info.finishing = step
         info.currentPath = ""
-        info.fraction = nil
         activity = .backingUp(diskID: id, info)
     }
 
-    /// The bar follows elapsed time against the last backup of the same kind. It turns indeterminate when there
-    /// is no such backup or this one takes longer.
     private func updateProgress(_ p: CreateProgress) {
         // A late progress line must not bring back the last file once the snapshot is saved.
         guard case .backingUp(let id, var info) = activity, info.finishing == nil else { return }
@@ -545,12 +554,6 @@ public final class BackupCoordinator {
         info.bytes = p.originalSize
         info.sentBytes = p.deduplicatedSize
         info.currentPath = p.currentPath
-        if let usual = info.expectedDuration, usual > 0 {
-            let f = info.kindStarted.seconds() / usual
-            info.fraction = f < 0.99 ? f : nil
-        } else {
-            info.fraction = nil
-        }
         activity = .backingUp(diskID: id, info)
     }
 

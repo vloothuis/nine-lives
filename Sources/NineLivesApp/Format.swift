@@ -29,21 +29,22 @@ enum Fmt {
     }
 
     /// The backup's kind and rough time left, for progress views.
-    static func backupStatus(_ info: ProgressInfo) -> String {
-        switch info.finishing {
-        case .checkingFolders: return "Backup saved · Checking folders"
-        case .cleaningUp: return "Backup saved · Removing old backups"
-        case .measuring: return "Backup saved · Measuring disk use"
-        case nil: break
+    static func backupStatus(_ info: ProgressInfo, now: SuspendingClock.Instant) -> String {
+        let phase = switch info.finishing {
+        case .checkingFolders: "Backup saved · Checking folders"
+        case .cleaningUp: "Backup saved · Removing old backups"
+        case .measuring: "Backup saved · Measuring disk use"
+        case nil:
+            switch info.kind {
+            case .quick: "Quick backup, only changed folders"
+            case .full: "Full backup, every folder"
+            case nil: "Deciding between a quick and a full backup"
+            }
         }
-        let kind = switch info.kind {
-        case .quick: "Quick backup, only changed folders"
-        case .full: "Full backup, every folder"
-        case nil: "Deciding between a quick and a full backup"
-        }
-        guard info.kind != nil, info.expectedDuration != nil else { return kind }
-        if let left = info.remaining() { return "\(kind) · \(timeLeft(left))" }
-        return "\(kind) · Taking longer than last time"
+        if let left = info.remaining(now: now) { return "\(phase) · \(timeLeft(left))" }
+        let elapsed = duration(info.elapsed(now: now))
+        guard let previous = info.expectedDuration else { return "\(phase) · \(elapsed) elapsed" }
+        return "\(phase) · \(elapsed) elapsed · Last time took \(duration(previous))"
     }
 
     static func summary(_ stats: ArchiveStatsLike?) -> String {
@@ -116,4 +117,22 @@ extension KnownDisk {
     }
     var offlineText: String { isRemote ? "Offline" : "Not connected" }
     var onlineText: String { isRemote ? "Online" : "Connected" }
+}
+
+/// Keep the bar and countdown in sync even when the engine is quiet.
+struct BackupEstimateView: View {
+    let info: ProgressInfo
+    var compact = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 5)) { _ in
+            let now = SuspendingClock.now
+            VStack(alignment: .leading, spacing: compact ? 4 : 8) {
+                ProgressView(value: info.fraction(now: now)).progressViewStyle(.linear)
+                Text(Fmt.backupStatus(info, now: now))
+                    .font(compact ? .caption : .callout)
+                    .foregroundStyle(compact ? .secondary : .primary)
+            }
+        }
+    }
 }

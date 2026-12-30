@@ -19,6 +19,8 @@ struct MenuBarView: View {
                 }
             }
 
+            UpdateRestartNotice()
+
             ForEach(c.notices) { n in
                 Button { show(WindowID.main) } label: {
                     Label { Text(verbatim: n.title).lineLimit(2).multilineTextAlignment(.leading) } icon: {
@@ -33,12 +35,9 @@ struct MenuBarView: View {
 
             if case .backingUp(let id, let info) = c.activity {
                 VStack(alignment: .leading, spacing: 4) {
-                    if let f = info.fraction { ProgressView(value: f) } else { ProgressView().progressViewStyle(.linear) }
+                    BackupEstimateView(info: info, compact: true)
                     Text("\(c.disk(id)?.name ?? "Disk") · \(info.files.formatted()) files")
                         .font(.caption).foregroundStyle(.secondary)
-                    TimelineView(.periodic(from: .now, by: 30)) { _ in
-                        Text(Fmt.backupStatus(info)).font(.caption).foregroundStyle(.secondary)
-                    }
                     HStack {
                         if info.lowPriority { Button("Speed Up") { c.speedUpCurrent() } }
                         Button("Stop") { c.cancelCurrent() }
@@ -83,7 +82,7 @@ struct MenuBarView: View {
                 menuButton("Activity") { show(WindowID.activity) }
                 menuButton("Settings…") { AppDelegate.presentWindow { openSettings() } }
                 menuButton("Nine Lives Help") { NSApp.activate(); NSApp.showHelp(nil) }
-                if Updates.shared.enabled {
+                if Updates.shared.enabled && !Updates.shared.restart.isPending {
                     menuButton(Updates.shared.checkTitle) { Updates.shared.check() }
                         .disabled(!Updates.shared.canCheck)
                 }

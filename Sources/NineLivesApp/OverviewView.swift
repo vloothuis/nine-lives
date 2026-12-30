@@ -45,6 +45,14 @@ struct OverviewView: View {
                 .padding(24)
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if Updates.shared.restart.isPending {
+                UpdateRestartNotice()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24).padding(.vertical, 12)
+                    .background(Color.accentColor.opacity(0.08))
+            }
+        }
         .navigationTitle("Nine Lives")
         .toolbar {
             ToolbarItemGroup {

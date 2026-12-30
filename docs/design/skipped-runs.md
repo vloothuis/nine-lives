@@ -14,8 +14,10 @@ SSH to notice a dead connection. The backup remains due. These records neither i
 the streak of ordinary interruptions, and merge only with other postponements. Manual failures
 are still reported. Existing history is preserved.
 
-Activity retains wall dates but records elapsed time with SuspendingClock. Estimates start after a
-completed backup of the same kind has an awake duration. Repository locks still age during sleep.
+Activity retains wall dates but records elapsed time with SuspendingClock. The progress bar and
+countdown use the disk’s last completed duration for the same backup kind, including preparation
+and cleanup. Older durations may include sleep until the next completed run replaces them.
+Repository locks still age during sleep.
 
 ## Problem
 

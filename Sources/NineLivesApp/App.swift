@@ -124,7 +124,7 @@ struct NineLivesApp: App {
                 Button("About Nine Lives") { AboutPanel.show() }
                 if Updates.shared.enabled {
                     Button(Updates.shared.checkTitle) { Updates.shared.check() }
-                        .disabled(!Updates.shared.canCheck)
+                        .disabled(!Updates.shared.canCheck || Updates.shared.restart.isPending)
                 }
             }
         }
@@ -173,7 +173,13 @@ struct MenuBarLabel: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .onChange(of: coordinator.activity.isIdle) { Updates.shared.resumeIfIdle() }
+            .onChange(of: coordinator.activity.isIdle) {
+                Updates.shared.restart.resumeIfIdle(coordinator.activity)
+            }
+            .onChange(of: Updates.shared.restart.isPending) { _, pending in
+                // The updater may have been opened from the menu bar with no window visible.
+                if pending { delegate.openMainWindow?() }
+            }
             .task {
                 delegate.openMainWindow = { AppDelegate.presentWindow { openWindow(id: WindowID.main) } }
                 coordinator.onFullDiskAccessLost = {

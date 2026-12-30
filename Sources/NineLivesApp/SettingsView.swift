@@ -162,10 +162,16 @@ struct SettingsView: View {
                     HStack {
                         Text("Nine Lives " + AboutPanel.version).foregroundStyle(.secondary)
                         Spacer()
-                        Button(updates.checkTitle) { updates.check() }.disabled(!updates.canCheck)
+                        if !updates.restart.isPending {
+                            Button(updates.checkTitle) { updates.check() }.disabled(!updates.canCheck)
+                        }
                     }
-                    Text("Nine Lives asks before installing an update and waits for active tasks to finish before restarting.")
-                        .font(.callout).foregroundStyle(.secondary)
+                    if updates.restart.isPending {
+                        UpdateRestartNotice()
+                    } else {
+                        Text("Nine Lives asks before installing an update and waits for active tasks to finish before restarting.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
             }
 

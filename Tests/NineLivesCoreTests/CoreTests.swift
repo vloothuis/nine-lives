@@ -819,3 +819,33 @@ private final class BundleMarker {}
         #expect(results.map(\.outcome) == [.failed])
     }
 }
+
+@Test func estimateUsesDiskDurationsWithoutActivityHistory() {
+    var disk = KnownDisk(id: "usb", name: "USB", mode: .authenticated, diskEncrypted: true, repoFolder: "x")
+    disk.lastFullBackupDuration = 10548
+    var info = ProgressInfo()
+    let start = info.kindStarted
+    info.begin(.full, on: disk, now: start.advanced(by: .seconds(30)))
+    #expect(info.remaining(now: start.advanced(by: .seconds(30))) == 10518)
+    #expect(info.fraction(now: start.advanced(by: .seconds(5274))) == 0.5)
+    info.finishing = .cleaningUp
+    #expect(info.remaining(now: start.advanced(by: .seconds(10500))) == 48)
+    #expect(info.fraction(now: start.advanced(by: .seconds(10548))) == nil)
+    #expect(info.remaining(now: start.advanced(by: .seconds(10549))) == nil)
+}
+
+@Test func estimateNeverBorrowsAnotherKindAndResetsAfterQuickFailure() {
+    var disk = KnownDisk(id: "usb", name: "USB", mode: .authenticated, diskEncrypted: true, repoFolder: "x")
+    disk.lastFullBackupDuration = 1200
+    var info = ProgressInfo()
+    let start = info.kindStarted
+    info.begin(.quick, on: disk, now: start)
+    #expect(info.fraction(now: start) == nil)
+    disk.lastQuickBackupDuration = 60
+    info.begin(.quick, on: disk, now: start)
+    #expect(info.remaining(now: start.advanced(by: .seconds(10))) == 50)
+    let retry = start.advanced(by: .seconds(20))
+    info.begin(.full, on: disk, now: retry)
+    #expect(info.remaining(now: retry) == 1200)
+    #expect(info.fraction(now: retry) == 0)
+}

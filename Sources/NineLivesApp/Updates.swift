@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 import Sparkle
 import NineLivesCore
 
@@ -8,12 +8,13 @@ final class Updates: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
     static let shared = Updates()
     private var controller: SPUStandardUpdaterController?
     private weak var coordinator: BackupCoordinator?
-    private var pendingRestart: (() -> Void)?
+    let restart = UpdateRestart()
     private var observation: NSKeyValueObservation?
     private(set) var canCheck = false
     private(set) var availableVersion: String?
     var enabled: Bool { controller != nil }
     var checkTitle: String {
+        if restart.isPending { return "Update Ready" }
         if let availableVersion { return "Update to \(availableVersion)…" }
         return "Check for Updates…"
     }
@@ -35,6 +36,7 @@ final class Updates: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
     }
 
     func check() {
+        guard !restart.isPending else { return }
         NSApp.activate()
         controller?.checkForUpdates(nil)
     }
@@ -48,14 +50,26 @@ final class Updates: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
                  untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
-        guard coordinator?.activity.isIdle == false else { return false }
-        pendingRestart = installHandler
-        return true
+        guard let coordinator else { return false }
+        return restart.postponeIfBusy(coordinator.activity, install: installHandler)
     }
+}
 
-    func resumeIfIdle() {
-        guard coordinator?.activity.isIdle == true, let install = pendingRestart else { return }
-        pendingRestart = nil
-        install()
+struct UpdateRestartNotice: View {
+    @Environment(BackupCoordinator.self) private var coordinator
+
+    var body: some View {
+        if let message = Updates.shared.restart.message(during: coordinator.activity) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Update ready").font(.headline)
+                    Text(message).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            } icon: {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .font(.title2).foregroundStyle(Color.accentColor)
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 }

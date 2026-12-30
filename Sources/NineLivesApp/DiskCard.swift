@@ -222,10 +222,7 @@ struct BackupProgressView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let f = info.fraction { ProgressView(value: f) } else { ProgressView().progressViewStyle(.linear) }
-            TimelineView(.periodic(from: .now, by: 30)) { _ in
-                Text(Fmt.backupStatus(info)).font(.callout)
-            }
+            BackupEstimateView(info: info)
             Text(info.sentBytes > 0
                  ? "\(info.files.formatted()) files · \(Fmt.bytes(info.bytes)) checked · \(Fmt.bytes(info.sentBytes)) sent"
                  : "\(info.files.formatted()) files · \(Fmt.bytes(info.bytes)) checked")
